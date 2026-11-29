@@ -18,6 +18,12 @@ public class Manalens : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"HTTP",
+			// Device details (P-2893): FDisplayMetrics (ApplicationCore), GRHIAdapterName
+			// (RHI), and FSlateApplication::IsInitialized() (Slate) before the display read.
+			"ApplicationCore",
+			"RHI",
+			"Slate",
+			"SlateCore",
 			// Steam Link: the generic online interfaces only (no Steam module). The
 			// Steam Online Subsystem is used at run time when the game enables it.
 			"OnlineSubsystem",

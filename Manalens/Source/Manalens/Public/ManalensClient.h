@@ -11,6 +11,33 @@
 
 MANALENS_API DECLARE_LOG_CATEGORY_EXTERN(LogManalens, Log, All);
 
+/**
+ * Device details (P-2893), as the engine gives them. FManalensClient::Init()
+ * reads them once with ReadDeviceDetails and sends coarse values on every
+ * event as context.screen and context.system: the major OS version only, the
+ * GPU model name, and bands of processors and memory (see
+ * FManalensClient::MajorOsVersion, CpuCoresBand, MemoryGbBand). So the values
+ * cannot help to fingerprint a player: no CPU name, no exact core count, no
+ * exact memory, no OS build, no serial numbers, no device IDs, no driver
+ * versions. A value of 0 or an empty string is not known and is not sent.
+ */
+struct MANALENS_API FManalensDeviceDetails
+{
+	/** The primary screen (monitor) size in pixels. 0: no display (a dedicated server or a headless run). */
+	int32 ScreenWidth = 0;
+	int32 ScreenHeight = 0;
+	/** The OS family for the OS version rules: "windows", "macos", "linux", or another name (the first number of the version). */
+	FString OsPlatform;
+	/** FPlatformMisc::GetOSVersion() (on Linux the kernel version). Init() sends only the major version (see FManalensClient::MajorOsVersion). */
+	FString OsVersion;
+	/** The GPU model name: GRHIAdapterName, else FPlatformMisc::GetPrimaryGPUBrand(). */
+	FString Gpu;
+	/** Logical processors: FPlatformMisc::NumberOfCoresIncludingHyperthreads(). Init() sends the band (see FManalensClient::CpuCoresBand). */
+	int32 CpuCores = 0;
+	/** Physical memory in bytes: FPlatformMemory::GetConstants().TotalPhysical. Init() sends the band of the rounded GB (see FManalensClient::MemoryGbBand). */
+	uint64 MemoryBytes = 0;
+};
+
 /** Options of the client. UManalensSubsystem fills them from the project settings. */
 struct MANALENS_API FManalensConfig
 {
@@ -130,7 +157,7 @@ class MANALENS_API FManalensClient
 {
 public:
 	static constexpr const TCHAR* LibraryName = TEXT("Manalens Unreal SDK");
-	static constexpr const TCHAR* LibraryVersion = TEXT("0.11.1");
+	static constexpr const TCHAR* LibraryVersion = TEXT("0.12.0");
 	/** The source of an error: a Track Error call, or an automatic capture. */
 	static constexpr const TCHAR* SourceManual = TEXT("manual");
 	static constexpr const TCHAR* SourceAuto = TEXT("auto");
@@ -168,6 +195,9 @@ public:
 	/** bSteamLink: tries to get a ticket (Steam may start after the plugin), one every SteamLinkRetrySeconds. */
 	static constexpr int32 SteamLinkTries = 6;
 	static constexpr double SteamLinkRetrySeconds = 10.0;
+	/** Device details (P-2893): the longest GPU name and the largest screen size the collector accepts. */
+	static constexpr int32 GpuMaxLength = 128;
+	static constexpr int32 ScreenMaxPixels = 100000;
 	/** Protected traits (P-2814): only a server with the secret key may set them. Traits() does not send them. */
 	static const TArray<FString>& ProtectedTraits();
 	/**
@@ -249,6 +279,41 @@ public:
 	 * replace it.
 	 */
 	TFunction<FString(const FString& /*Name*/)> ReadEnvironment;
+	/**
+	 * Reads the device details (P-2893). Init() calls it once; every event then
+	 * has the same context.screen and context.system. The default reads the
+	 * engine (FManalensClient::ReadEngineDeviceDetails). Tests replace it.
+	 * Empty function: no device details.
+	 */
+	TFunction<FManalensDeviceDetails()> ReadDeviceDetails;
+	/**
+	 * The device details from the engine: the primary display of
+	 * FDisplayMetrics (none on a dedicated server or when the game cannot
+	 * render), FPlatformMisc::GetOSVersion(), GRHIAdapterName (else
+	 * FPlatformMisc::GetPrimaryGPUBrand()),
+	 * FPlatformMisc::NumberOfCoresIncludingHyperthreads(), and
+	 * FPlatformMemory::GetConstants().TotalPhysical. Call it on the game thread.
+	 */
+	static FManalensDeviceDetails ReadEngineDeviceDetails();
+	/**
+	 * The major OS version (sdks/SPEC.md "Device details"), or empty when the
+	 * version does not give a match. The version is the numbers at its start
+	 * (after spaces). Platform "windows": a build (the third number,
+	 * "10.0.22631.1.256.64bit") of 22000 or more is "11", else the first
+	 * number. "macos": the first number, or the first two when the first is 10
+	 * ("10.15"). "linux": the first two numbers of the kernel
+	 * ("6.5.0-41-generic" is "6.5"). Another platform: the first number. The
+	 * result must match ^[0-9]{1,5}(\.[0-9]{1,3})?$, else it is empty.
+	 */
+	static FString MajorOsVersion(const FString& Platform, const FString& Version);
+	/** The band of logical processors: the largest of 1, 4, 6, 8, 12, 16 that is not more than Count. 0: unknown. */
+	static int32 CpuCoresBand(int32 Count);
+	/** The band of memory: Gb rounded to the nearest GB, then the largest of 1, 4, 8, 12, 16, 24, 32, 64 that is not more than it. 0: unknown (also when it rounds to 0). */
+	static int32 MemoryGbBand(double Gb);
+	/** context.screen, or nullptr when it is not sent. Set once in Init(). */
+	const TSharedPtr<FJsonObject>& GetScreenContext() const { return ScreenContext; }
+	/** context.system, or nullptr when it is not sent. Set once in Init(). */
+	const TSharedPtr<FJsonObject>& GetSystemContext() const { return SystemContext; }
 
 	/** Checks the options and starts. Returns false and logs why when an option is wrong. */
 	bool Init(const FManalensConfig& InConfig);
@@ -482,6 +547,8 @@ private:
 	void SendTraits(const TSharedRef<FJsonObject>& Values);
 	void UpdateLink();
 	void UpdateSteamLink();
+	/** Sets ScreenContext and SystemContext from the details: control characters to spaces, trimmed, cut, and only the values the collector accepts. */
+	void SetDeviceDetails(const FManalensDeviceDetails& Details);
 	/** One call of ReadStoreAppId when a read is left and due. */
 	void UpdateStoreAppId();
 	void SendLink();
@@ -522,6 +589,9 @@ private:
 	/** context.app.store_app_id, or empty (the key is not sent). */
 	FString StoreAppId;
 	int32 StoreAppIdReadsLeft = 0;
+	/** context.screen and context.system (P-2893), or nullptr (the key is not sent). Set once in Init(). */
+	TSharedPtr<FJsonObject> ScreenContext;
+	TSharedPtr<FJsonObject> SystemContext;
 	double NextStoreAppIdAt = 0.0;
 	double SessionStartedAt = 0.0;
 	double LastActivityAt = 0.0;
