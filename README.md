@@ -105,6 +105,24 @@ Every event has `context.app.store_app_id`, the Steam App ID of the running buil
 - To set it yourself, set **Store App ID** in Project Settings > Plugins > Manalens > Build (`StoreAppId="1234560"` in `[/Script/Manalens.ManalensSettings]`). Your value wins. Only 1 to 10 digits are sent; another value is ignored with a warning.
 - Without a value and without the Steam Online Subsystem, there is no key.
 
+## Device details
+
+The plugin reads coarse device details once at start and adds the same values to every event:
+
+| Key | Value | Engine source |
+| --- | --- | --- |
+| `context.screen.width`, `.height` | The primary screen (monitor) size in pixels | The primary display of `FDisplayMetrics::RebuildDisplayMetrics` |
+| `context.system.os_version` | The major OS version only: `11` or `10` on Windows (a build of 22000 or more is `11`), `14` on macOS (`10.15` for macOS 10), `6.5` on Linux (the first two numbers of the kernel), the first number on other platforms. Not the OS build | `FPlatformMisc::GetOSVersion()`; on Linux the kernel version of `FPlatformMisc::GetOSVersions()` |
+| `context.system.gpu` | The GPU model name, for example `NVIDIA GeForce RTX 3060` | `GRHIAdapterName`, else `FPlatformMisc::GetPrimaryGPUBrand()` |
+| `context.system.cpu_cores` | The band of logical processors: `1` (under 4), `4`, `6`, `8`, `12`, or `16` (16 or more) | `FPlatformMisc::NumberOfCoresIncludingHyperthreads()` |
+| `context.system.memory_gb` | The band of physical memory, rounded to the nearest GB: `1` (under 4 GB), `4`, `8`, `12`, `16`, `24`, `32`, or `64` (64 GB or more) | `FPlatformMemory::GetConstants().TotalPhysical` |
+
+- The plugin sends the largest band that is not more than the value. For example, 13 logical processors send `12`, and 23 GB of memory sends `16`.
+- A value that the engine does not give is not sent. Memory under 0.5 GB rounds to 0 and is not sent. A version that does not give a match is not sent. An empty object is not sent. A dedicated server, or a game that cannot render (`-nullrhi`), sends no `screen`.
+- In the GPU name, control characters become spaces. Then the name is trimmed and cut to 128 characters.
+- `BeforeSend` can read `screen` and `system`, but cannot change them: the plugin keeps the original values.
+- Privacy: the values are coarse on purpose, so they cannot help to fingerprint a player. No CPU name, no exact core count, no exact memory, no OS build, no serial numbers, no device IDs, no driver versions, and no MAC addresses. Manalens uses the values as dimensions (for example resolution, GPU, and memory band), not to identify a player.
+
 ## Crash stacks
 
 After a crash, the next launch sends `game_crash`. On Windows, macOS, and Linux it also says where the game crashed. The plugin installs no crash handler: when the game crashes, the engine itself writes a crash folder with `CrashContext.runtime-xml`. At the next launch, the plugin reads the call stack and the error message from that file and adds `stack`, `error_type` (for example `EXCEPTION_ACCESS_VIOLATION` or `SIGSEGV`), `message`, `fingerprint`, `crash_source` (`unreal_crash_folder`), and `symbolicated` to `game_crash`.

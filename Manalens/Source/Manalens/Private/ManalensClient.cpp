@@ -3,6 +3,9 @@
 #include "ManalensClient.h"
 
 #include "CoreGlobals.h"
+#include "GenericPlatform/GenericApplication.h"
+#include "Framework/Application/SlateApplication.h"
+#include "HAL/PlatformMemory.h"
 
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -16,11 +19,13 @@
 #include "Internationalization/Internationalization.h"
 #include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
+#include "Misc/App.h"
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Internationalization/Regex.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
+#include "RHIGlobals.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -177,6 +182,7 @@ FManalensClient::FManalensClient()
 	Random = []() { return FMath::FRand() * 0.999999; };
 	MonotonicNow = []() { return FPlatformTime::Seconds(); };
 	ReadEnvironment = [](const FString& Name) { return FPlatformMisc::GetEnvironmentVariable(*Name); };
+	ReadDeviceDetails = []() { return FManalensClient::ReadEngineDeviceDetails(); };
 	Transport = [this](const FString& InUrl, const TArray<TPair<FString, FString>>& Headers, const FString& Body, FManalensSendDone Done)
 	{
 		DefaultTransport(InUrl, Headers, Body, MoveTemp(Done));
@@ -253,6 +259,8 @@ bool FManalensClient::Init(const FManalensConfig& InConfig)
 	// Steam sets SteamDeck=1 on a Steam Deck (SteamOS or Windows). The platform
 	// stays as it is (linux or windows); the device is a separate key.
 	Device = ReadEnvironment && ReadEnvironment(TEXT("SteamDeck")) == TEXT("1") ? FString(TEXT("steam_deck")) : FString();
+	// Device details (P-2893): read once, the same values on every event.
+	SetDeviceDetails(ReadDeviceDetails ? ReadDeviceDetails() : FManalensDeviceDetails());
 	// The store's app ID (P-2905): the option wins; else read it from the store API.
 	StoreAppId = Config.StoreAppId.TrimStartAndEnd();
 	if (!StoreAppId.IsEmpty() && !IsStoreAppId(StoreAppId))
@@ -1566,7 +1574,236 @@ TSharedRef<FJsonObject> FManalensClient::BuildContext() const
 	{
 		Context->SetField(TEXT("utc_offset"), Number(Config.UtcOffsetMinutes));
 	}
+	if (ScreenContext.IsValid())
+	{
+		Context->SetObjectField(TEXT("screen"), ScreenContext);
+	}
+	if (SystemContext.IsValid())
+	{
+		Context->SetObjectField(TEXT("system"), SystemContext);
+	}
 	return Context;
+}
+
+// Device details (P-2893) ------------------------------------------------------
+
+namespace
+{
+	/** Control characters become spaces; then trimmed and cut to MaxLength characters (the collector refuses a longer value). */
+	FString DeviceText(const FString& Value, int32 MaxLength)
+	{
+		FString Out = Value;
+		for (TCHAR& Char : Out)
+		{
+			if (Char < 0x20 || (Char >= 0x7F && Char <= 0x9F))
+			{
+				Char = TEXT(' ');
+			}
+		}
+		return Out.TrimStartAndEnd().Left(MaxLength).TrimEnd();
+	}
+}
+
+FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
+{
+	FManalensDeviceDetails Out;
+	// A dedicated server or a run that cannot render (-nullrhi) has no display.
+	// The platform application must exist first: on macOS the display list is
+	// empty before it starts.
+	if (!IsRunningDedicatedServer() && FApp::CanEverRender() && FSlateApplication::IsInitialized())
+	{
+		FDisplayMetrics Metrics;
+		Metrics.PrimaryDisplayWidth = 0;
+		Metrics.PrimaryDisplayHeight = 0;
+		FDisplayMetrics::RebuildDisplayMetrics(Metrics);
+		Out.ScreenWidth = Metrics.PrimaryDisplayWidth;
+		Out.ScreenHeight = Metrics.PrimaryDisplayHeight;
+	}
+#if PLATFORM_LINUX
+	// On Linux GetOSVersion() is the distribution ("ubuntu22.04"). The rules
+	// use the kernel version ("6.5.0-35-generic"), as the Unity SDK does.
+	FString OsLabel;
+	FString KernelVersion;
+	FPlatformMisc::GetOSVersions(OsLabel, KernelVersion);
+	Out.OsPlatform = TEXT("linux");
+	Out.OsVersion = KernelVersion;
+#else
+#if PLATFORM_WINDOWS
+	Out.OsPlatform = TEXT("windows");
+#elif PLATFORM_MAC
+	Out.OsPlatform = TEXT("macos");
+#else
+	Out.OsPlatform = TEXT("other");
+#endif
+	Out.OsVersion = FPlatformMisc::GetOSVersion();
+#endif
+	// GRHIAdapterName is empty before the RHI starts and with NullRHI.
+	Out.Gpu = GRHIAdapterName.TrimStartAndEnd();
+	if (Out.Gpu.IsEmpty())
+	{
+		Out.Gpu = FPlatformMisc::GetPrimaryGPUBrand().TrimStartAndEnd();
+	}
+	if (Out.Gpu == TEXT("GenericGPUBrand"))
+	{
+		Out.Gpu.Reset(); // the engine has no value on this platform
+	}
+	Out.CpuCores = FPlatformMisc::NumberOfCoresIncludingHyperthreads();
+	Out.MemoryBytes = FPlatformMemory::GetConstants().TotalPhysical;
+	return Out;
+}
+
+FString FManalensClient::MajorOsVersion(const FString& Platform, const FString& Version)
+{
+	// The numbers at the start: "10.0.22631" of "10.0.22631.1.256.64bit".
+	const FString Text = Version.TrimStart();
+	TArray<FString> Parts;
+	int32 Index = 0;
+	while (Index < Text.Len() && FChar::IsDigit(Text[Index]))
+	{
+		int32 End = Index;
+		while (End < Text.Len() && FChar::IsDigit(Text[End]))
+		{
+			++End;
+		}
+		Parts.Add(Text.Mid(Index, End - Index));
+		if (End + 1 >= Text.Len() || Text[End] != TEXT('.') || !FChar::IsDigit(Text[End + 1]))
+		{
+			break;
+		}
+		Index = End + 1;
+	}
+	if (Parts.Num() == 0)
+	{
+		return FString();
+	}
+	FString Major;
+	if (Platform == TEXT("windows"))
+	{
+		const bool bWindows11 = Parts.Num() >= 3 && Parts[2].Len() <= 9 && FCString::Atoi(*Parts[2]) >= 22000;
+		Major = bWindows11 ? FString(TEXT("11")) : Parts[0];
+	}
+	else if (Platform == TEXT("macos"))
+	{
+		Major = Parts[0] == TEXT("10") && Parts.Num() >= 2 ? Parts[0] + TEXT(".") + Parts[1] : Parts[0];
+	}
+	else if (Platform == TEXT("linux"))
+	{
+		if (Parts.Num() >= 2)
+		{
+			Major = Parts[0] + TEXT(".") + Parts[1];
+		}
+	}
+	else
+	{
+		Major = Parts[0];
+	}
+	// The only form the collector accepts: ^[0-9]{1,5}(\.[0-9]{1,3})?$
+	FString Whole;
+	FString Fraction;
+	if (!Major.Split(TEXT("."), &Whole, &Fraction))
+	{
+		Whole = Major;
+	}
+	else if (Fraction.IsEmpty() || Fraction.Len() > 3)
+	{
+		return FString();
+	}
+	if (Whole.IsEmpty() || Whole.Len() > 5)
+	{
+		return FString();
+	}
+	for (const TCHAR Char : Major)
+	{
+		if (Char != TEXT('.') && (Char < TEXT('0') || Char > TEXT('9')))
+		{
+			return FString();
+		}
+	}
+	return Major;
+}
+
+namespace
+{
+	// sdks/SPEC.md "Device details": the largest band that is not more than the value.
+	const int32 DeviceCpuCoresBands[] = {1, 4, 6, 8, 12, 16};
+	const int32 DeviceMemoryGbBands[] = {1, 4, 8, 12, 16, 24, 32, 64};
+
+	template <SIZE_T N>
+	int32 DeviceBand(int64 Value, const int32 (&Bands)[N])
+	{
+		if (Value < 1)
+		{
+			return 0;
+		}
+		int32 Out = Bands[0];
+		for (const int32 Each : Bands)
+		{
+			if (Each <= Value)
+			{
+				Out = Each;
+			}
+		}
+		return Out;
+	}
+}
+
+int32 FManalensClient::CpuCoresBand(int32 Count)
+{
+	return DeviceBand(Count, DeviceCpuCoresBands);
+}
+
+int32 FManalensClient::MemoryGbBand(double Gb)
+{
+	if (!(Gb > 0.0))
+	{
+		return 0; // 0, below 0, or NaN: unknown
+	}
+	const double Rounded = FMath::RoundHalfFromZero(Gb);
+	if (Rounded >= 64.0)
+	{
+		return 64;
+	}
+	return DeviceBand(static_cast<int64>(Rounded), DeviceMemoryGbBands);
+}
+
+void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
+{
+	ScreenContext.Reset();
+	SystemContext.Reset();
+	// A value the engine does not give (0, empty) or out of range is left out.
+	// Only coarse values: the major OS version, and bands of processors and
+	// memory. Memory under 0.5 GB rounds to 0, which means unknown: left out too.
+	if (Details.ScreenWidth >= 1 && Details.ScreenWidth <= ScreenMaxPixels && Details.ScreenHeight >= 1 && Details.ScreenHeight <= ScreenMaxPixels)
+	{
+		ScreenContext = MakeShared<FJsonObject>();
+		ScreenContext->SetField(TEXT("width"), Number(Details.ScreenWidth));
+		ScreenContext->SetField(TEXT("height"), Number(Details.ScreenHeight));
+	}
+	TSharedRef<FJsonObject> System = MakeShared<FJsonObject>();
+	const FString OsVersion = MajorOsVersion(Details.OsPlatform, DeviceText(Details.OsVersion, 256));
+	if (!OsVersion.IsEmpty())
+	{
+		System->SetStringField(TEXT("os_version"), OsVersion);
+	}
+	const FString Gpu = DeviceText(Details.Gpu, GpuMaxLength);
+	if (!Gpu.IsEmpty())
+	{
+		System->SetStringField(TEXT("gpu"), Gpu);
+	}
+	const int32 Cores = CpuCoresBand(Details.CpuCores);
+	if (Cores > 0)
+	{
+		System->SetField(TEXT("cpu_cores"), Number(Cores));
+	}
+	const int32 MemoryGb = MemoryGbBand(static_cast<double>(Details.MemoryBytes) / (1024.0 * 1024.0 * 1024.0));
+	if (MemoryGb > 0)
+	{
+		System->SetField(TEXT("memory_gb"), Number(MemoryGb));
+	}
+	if (System->Values.Num() > 0)
+	{
+		SystemContext = System;
+	}
 }
 
 bool FManalensClient::Enqueue(const FString& Type, const FString& InEvent, const TSharedPtr<FJsonObject>& Properties, double At, const TSharedPtr<FJsonObject>& Traits, const FString& InMessageId)
