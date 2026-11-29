@@ -253,6 +253,16 @@ bool FManalensClient::Init(const FManalensConfig& InConfig)
 	// Steam sets SteamDeck=1 on a Steam Deck (SteamOS or Windows). The platform
 	// stays as it is (linux or windows); the device is a separate key.
 	Device = ReadEnvironment && ReadEnvironment(TEXT("SteamDeck")) == TEXT("1") ? FString(TEXT("steam_deck")) : FString();
+	// The store's app ID (P-2905): the option wins; else read it from the store API.
+	StoreAppId = Config.StoreAppId.TrimStartAndEnd();
+	if (!StoreAppId.IsEmpty() && !IsStoreAppId(StoreAppId))
+	{
+		UE_LOG(LogManalens, Warning, TEXT("Manalens: the store app ID must be 1 to %d digits (a Steam App ID); ignored"), StoreAppIdMaxLength);
+		StoreAppId.Reset();
+	}
+	StoreAppIdReadsLeft = StoreAppId.IsEmpty() && ReadStoreAppId ? StoreAppIdReads : 0;
+	NextStoreAppIdAt = 0.0;
+	UpdateStoreAppId();
 	if (Config.Locale.IsEmpty())
 	{
 		Config.Locale = FInternationalization::Get().GetCurrentCulture()->GetName();
@@ -1112,7 +1122,53 @@ void FManalensClient::Update()
 		TrySend();
 	}
 	UpdateSteamLink();
+	UpdateStoreAppId();
 	UpdateLink();
+}
+
+bool FManalensClient::IsStoreAppId(const FString& Value)
+{
+	if (Value.IsEmpty() || Value.Len() > StoreAppIdMaxLength)
+	{
+		return false;
+	}
+	for (const TCHAR Char : Value)
+	{
+		if (Char < TEXT('0') || Char > TEXT('9'))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void FManalensClient::UpdateStoreAppId()
+{
+	if (StoreAppIdReadsLeft <= 0 || !ReadStoreAppId)
+	{
+		return;
+	}
+	const double At = Now();
+	if (At < NextStoreAppIdAt)
+	{
+		return;
+	}
+	--StoreAppIdReadsLeft;
+	NextStoreAppIdAt = At + StoreAppIdRetrySeconds;
+	const FString Value = ReadStoreAppId().TrimStartAndEnd();
+	if (Value.IsEmpty() || Value == TEXT("0"))
+	{
+		return; // Steam is not started yet: try again later.
+	}
+	StoreAppIdReadsLeft = 0;
+	if (IsStoreAppId(Value))
+	{
+		StoreAppId = Value;
+	}
+	else
+	{
+		UE_LOG(LogManalens, Warning, TEXT("Manalens: the store gave an app ID that is not 1 to %d digits; not sent"), StoreAppIdMaxLength);
+	}
 }
 
 void FManalensClient::UpdateSteamLink()
@@ -1491,6 +1547,10 @@ TSharedRef<FJsonObject> FManalensClient::BuildContext() const
 	if (!Device.IsEmpty())
 	{
 		App->SetStringField(TEXT("device"), Device);
+	}
+	if (!StoreAppId.IsEmpty())
+	{
+		App->SetStringField(TEXT("store_app_id"), StoreAppId);
 	}
 	TSharedRef<FJsonObject> Context = MakeShared<FJsonObject>();
 	Context->SetObjectField(TEXT("app"), App);

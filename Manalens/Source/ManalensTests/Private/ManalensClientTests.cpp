@@ -1682,6 +1682,127 @@ bool FManalensSteamDeckTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ---------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensStoreAppIdTest, "Manalens.Context.StoreAppId", Flags)
+bool FManalensStoreAppIdTest::RunTest(const FString& Parameters)
+{
+	AddExpectedMessagePlain(TEXT("store app ID must be 1 to 10 digits"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 7);
+	AddExpectedMessagePlain(TEXT("not 1 to 10 digits; not sent"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	// The distinct store_app_id values of the queued events ("" for none).
+	auto SentIds = [](const FManalensClient& Client)
+	{
+		TArray<FString> Out;
+		for (const TSharedPtr<FJsonObject>& Event : Queued(Client))
+		{
+			FString Value;
+			Event->GetObjectField(TEXT("context"))->GetObjectField(TEXT("app"))->TryGetStringField(TEXT("store_app_id"), Value);
+			Out.AddUnique(Value);
+		}
+		return Out;
+	};
+	auto Launch = [](FHarness& H, const FString& Option, TFunction<FString()> Store)
+	{
+		H.bHold = true;
+		TSharedRef<FManalensClient> Client = H.Make();
+		Client->ReadStoreAppId = MoveTemp(Store);
+		FManalensConfig Config = H.Config();
+		Config.StoreAppId = Option;
+		Client->Init(Config);
+		Client->Track(TEXT("level_start"));
+		return Client;
+	};
+	const TArray<FString> None = { FString() };
+	{
+		// No option and no store API: no key.
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), nullptr);
+		TestTrue(TEXT("game_open and level_start are queued"), Queued(*Client).Num() > 1);
+		TestEqual(TEXT("no option, no store: no key"), SentIds(*Client), None);
+	}
+	for (const TPair<const TCHAR*, const TCHAR*>& Case : TArray<TPair<const TCHAR*, const TCHAR*>>{ { TEXT("1234560"), TEXT("1234560") }, { TEXT(" 480 "), TEXT("480") }, { TEXT("1234567890"), TEXT("1234567890") } })
+	{
+		// The option, on every event (also game_open).
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, Case.Key, nullptr);
+		TestEqual(FString::Printf(TEXT("option \"%s\""), Case.Key), SentIds(*Client), TArray<FString>{ FString(Case.Value) });
+		TestTrue(TEXT("game_open is queued, with the key"), Names(Queued(*Client)).Contains(TEXT("game_open")));
+	}
+	for (const TCHAR* Bad : { TEXT("12345678901"), TEXT("12a"), TEXT("-5"), TEXT("1.5"), TEXT("0x10"), TEXT("12 34"), TEXT("\u0661\u0662") })
+	{
+		// Not 1 to 10 digits: dropped.
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, Bad, nullptr);
+		TestEqual(FString::Printf(TEXT("option \"%s\" is dropped"), Bad), SentIds(*Client), None);
+	}
+	{
+		// The store API: no code from the game.
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), []() { return FString(TEXT("480")); });
+		TestEqual(TEXT("the Steam App ID on every event"), SentIds(*Client), TArray<FString>{ FString(TEXT("480")) });
+		TestEqual(TEXT("GetStoreAppId"), Client->GetStoreAppId(), FString(TEXT("480")));
+	}
+	{
+		// The option wins, and the store is not read.
+		FHarness H;
+		int32 Reads = 0;
+		TSharedRef<FManalensClient> Client = Launch(H, TEXT("1234560"), [&Reads]() { ++Reads; return FString(TEXT("480")); });
+		TestEqual(TEXT("the option wins"), SentIds(*Client), TArray<FString>{ FString(TEXT("1234560")) });
+		TestEqual(TEXT("the store is not read"), Reads, 0);
+	}
+	{
+		// Steam starts after the plugin ("0" at first): read again every 10 s.
+		FHarness H;
+		int32 Reads = 0;
+		FString Steam = TEXT("0");
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), [&Reads, &Steam]() { ++Reads; return Steam; });
+		TestEqual(TEXT("one read at Init"), Reads, 1);
+		Client->Update();
+		TestEqual(TEXT("not again before 10 s"), Reads, 1);
+		TestEqual(TEXT("no key before Steam starts"), SentIds(*Client), None);
+		Steam = TEXT("480");
+		H.Time += FManalensClient::StoreAppIdRetrySeconds;
+		Client->Update();
+		TestEqual(TEXT("read again after 10 s"), Reads, 2);
+		TestEqual(TEXT("the late App ID"), Client->GetStoreAppId(), FString(TEXT("480")));
+		H.Time += FManalensClient::StoreAppIdRetrySeconds;
+		Client->Update();
+		TestEqual(TEXT("no read once it has a value"), Reads, 2);
+		Client->Track(TEXT("level_end"));
+		const TArray<TSharedPtr<FJsonObject>> Events = Queued(*Client);
+		TestEqual(TEXT("a later event has it"), Events.Last()->GetObjectField(TEXT("context"))->GetObjectField(TEXT("app"))->GetStringField(TEXT("store_app_id")), FString(TEXT("480")));
+	}
+	{
+		// The reads stop after StoreAppIdReads.
+		FHarness H;
+		int32 Reads = 0;
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), [&Reads]() { ++Reads; return FString(); });
+		for (int32 Index = 0; Index < 20; ++Index)
+		{
+			H.Time += FManalensClient::StoreAppIdRetrySeconds;
+			Client->Update();
+		}
+		TestEqual(TEXT("at most StoreAppIdReads reads"), Reads, FManalensClient::StoreAppIdReads);
+		TestTrue(TEXT("no value"), Client->GetStoreAppId().IsEmpty());
+	}
+	{
+		// A store value that is not digits is not sent, and not read again.
+		FHarness H;
+		int32 Reads = 0;
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), [&Reads]() { ++Reads; return FString(TEXT("app-480")); });
+		H.Time += FManalensClient::StoreAppIdRetrySeconds;
+		Client->Update();
+		TestEqual(TEXT("one read"), Reads, 1);
+		TestEqual(TEXT("not sent"), SentIds(*Client), None);
+	}
+	TestTrue(TEXT("0 is digits"), FManalensClient::IsStoreAppId(TEXT("0")));
+	TestTrue(TEXT("10 digits"), FManalensClient::IsStoreAppId(TEXT("4294967295")));
+	TestFalse(TEXT("empty"), FManalensClient::IsStoreAppId(FString()));
+	TestFalse(TEXT("11 digits"), FManalensClient::IsStoreAppId(TEXT("12345678901")));
+	TestFalse(TEXT("a full-width digit"), FManalensClient::IsStoreAppId(TEXT("\uFF11")));
+	return true;
+}
+
 namespace
 {
 	TArray<FRequest> LinkRequests(const FHarness& H)

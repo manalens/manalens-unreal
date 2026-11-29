@@ -24,6 +24,14 @@ struct MANALENS_API FManalensConfig
 	FString Build;
 	/** steam, itch, epic, gog, app_store, play, psn, xbox, nintendo, other, or empty. */
 	FString Storefront;
+	/**
+	 * The store's app ID of this build (P-2905): 1 to 10 digits, for example the
+	 * Steam App ID "1234560". A Steam demo has its own App ID, so Manalens can
+	 * tell the demo from the full game. Sent as context.app.store_app_id. Empty:
+	 * the value of ReadStoreAppId (UManalensSubsystem: the Steam Online
+	 * Subsystem). A value here wins. Another value is ignored with a warning.
+	 */
+	FString StoreAppId;
 	/** true: no events and no stored ID until SetConsent(true). */
 	bool bConsentRequired = false;
 	bool bDebug = false;
@@ -160,6 +168,11 @@ public:
 	/** bSteamLink: tries to get a ticket (Steam may start after the plugin), one every SteamLinkRetrySeconds. */
 	static constexpr int32 SteamLinkTries = 6;
 	static constexpr double SteamLinkRetrySeconds = 10.0;
+	/** context.app.store_app_id: at most this many digits. */
+	static constexpr int32 StoreAppIdMaxLength = 10;
+	/** ReadStoreAppId: Steam may start after the plugin, so the client reads again every StoreAppIdRetrySeconds, at most this many reads in all. */
+	static constexpr int32 StoreAppIdReads = 6;
+	static constexpr double StoreAppIdRetrySeconds = 10.0;
 	/** Protected traits (P-2814): only a server with the secret key may set them. Traits() does not send them. */
 	static const TArray<FString>& ProtectedTraits();
 	/**
@@ -241,6 +254,15 @@ public:
 	 * replace it.
 	 */
 	TFunction<FString(const FString& /*Name*/)> ReadEnvironment;
+	/**
+	 * The store's app ID of the running build (P-2905), or empty or "0" when the
+	 * store API is not started yet. Used only when Config.StoreAppId is empty.
+	 * Init() calls it, and Update() again every StoreAppIdRetrySeconds until it
+	 * gives a value, at most StoreAppIdReads calls in all. UManalensSubsystem
+	 * sets it to IOnlineSubsystem::GetAppId() of the Steam Online Subsystem
+	 * (SteamUtils()->GetAppID()). Empty function: no store API.
+	 */
+	TFunction<FString()> ReadStoreAppId;
 
 	/** Checks the options and starts. Returns false and logs why when an option is wrong. */
 	bool Init(const FManalensConfig& InConfig);
@@ -268,6 +290,10 @@ public:
 	void LinkSteamTicket(const TArray<uint8>& Ticket);
 	/** LinkSteamTicket() with the ticket as a hex string (32 to 4096 hex characters). */
 	void LinkSteamTicketHex(const FString& TicketHex);
+	/** context.app.store_app_id: Config.StoreAppId, or the value of ReadStoreAppId. Empty: not sent. */
+	const FString& GetStoreAppId() const { return StoreAppId; }
+	/** true when the text can be context.app.store_app_id: 1 to StoreAppIdMaxLength ASCII digits. */
+	static bool IsStoreAppId(const FString& Value);
 	/** The URL of LinkSteamTicket(). */
 	const FString& GetLinkUrl() const { return LinkUrlValue; }
 	/** true when a batch of this launch was accepted (2xx) at least SteamLinkDelaySeconds ago: bSteamLink links only then. */
@@ -450,6 +476,8 @@ private:
 	void SendTraits(const TSharedRef<FJsonObject>& Values);
 	void UpdateLink();
 	void UpdateSteamLink();
+	/** One call of ReadStoreAppId when a read is left and due. */
+	void UpdateStoreAppId();
 	void SendLink();
 	void OnLinkResponse(const FManalensHttpResult& Result);
 	void FinishLink(bool bLinked, int32 Status, const FString& Code);
@@ -485,6 +513,10 @@ private:
 	FString SessionId;
 	/** context.app.device: "steam_deck" or empty (the key is not sent). Set once in Init(). */
 	FString Device;
+	/** context.app.store_app_id, or empty (the key is not sent). */
+	FString StoreAppId;
+	int32 StoreAppIdReadsLeft = 0;
+	double NextStoreAppIdAt = 0.0;
 	double SessionStartedAt = 0.0;
 	double LastActivityAt = 0.0;
 	double NextTickAt = 0.0;

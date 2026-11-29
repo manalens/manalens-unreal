@@ -56,6 +56,16 @@ public:
 	EManalensStorefront Storefront = EManalensStorefront::None;
 
 	/**
+	 * The store's app ID of this build: 1 to 10 digits, for example the Steam App
+	 * ID 1234560. A Steam demo has its own App ID, so Manalens can tell the demo
+	 * from the full game. Empty: read from the Steam Online Subsystem when it
+	 * runs. A value here wins. Set it in the demo's own config if the demo is a
+	 * separate build.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Build", meta = (DisplayName = "Store App ID"))
+	FString StoreAppId;
+
+	/**
 	 * Empty: the platform of this build (windows, macos, linux, android, ios,
 	 * ps5, xbox_series, xbox_one, switch, switch2, or other). Set it when the
 	 * plugin cannot name the console, for example switch2, in the platform's
