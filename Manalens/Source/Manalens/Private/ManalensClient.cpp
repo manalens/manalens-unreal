@@ -1620,13 +1620,21 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 		Out.ScreenHeight = Metrics.PrimaryDisplayHeight;
 	}
 #if PLATFORM_LINUX
-	// On Linux GetOSVersion() is the distribution ("ubuntu22.04"). Send the
-	// kernel version number (major.minor, for example "6.5"), as the Unity SDK does.
+	// On Linux GetOSVersion() is the distribution ("ubuntu22.04"). The rules
+	// use the kernel version ("6.5.0-35-generic"), as the Unity SDK does.
 	FString OsLabel;
 	FString KernelVersion;
 	FPlatformMisc::GetOSVersions(OsLabel, KernelVersion);
-	Out.OsVersion = OsVersionOf(KernelVersion, 2);
+	Out.OsPlatform = TEXT("linux");
+	Out.OsVersion = KernelVersion;
 #else
+#if PLATFORM_WINDOWS
+	Out.OsPlatform = TEXT("windows");
+#elif PLATFORM_MAC
+	Out.OsPlatform = TEXT("macos");
+#else
+	Out.OsPlatform = TEXT("other");
+#endif
 	Out.OsVersion = FPlatformMisc::GetOSVersion();
 #endif
 	// GRHIAdapterName is empty before the RHI starts and with NullRHI.
@@ -1639,40 +1647,123 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 	{
 		Out.Gpu.Reset(); // the engine has no value on this platform
 	}
-	Out.Cpu = FPlatformMisc::GetCPUBrand().TrimStartAndEnd();
-	if (Out.Cpu == TEXT("GenericCPUBrand"))
-	{
-		Out.Cpu.Reset();
-	}
 	Out.CpuCores = FPlatformMisc::NumberOfCoresIncludingHyperthreads();
 	Out.MemoryBytes = FPlatformMemory::GetConstants().TotalPhysical;
 	return Out;
 }
 
-FString FManalensClient::OsVersionOf(const FString& Value, int32 MaxNumbers)
+FString FManalensClient::MajorOsVersion(const FString& Platform, const FString& Version)
 {
-	int32 Start = 0;
-	while (Start < Value.Len() && !FChar::IsDigit(Value[Start]))
-	{
-		++Start;
-	}
-	FString Out;
-	int32 Numbers = 0;
-	for (int32 Index = Start; Index < Value.Len() && FChar::IsDigit(Value[Index]); )
+	// The numbers at the start: "10.0.22631" of "10.0.22631.1.256.64bit".
+	const FString Text = Version.TrimStart();
+	TArray<FString> Parts;
+	int32 Index = 0;
+	while (Index < Text.Len() && FChar::IsDigit(Text[Index]))
 	{
 		int32 End = Index;
-		while (End < Value.Len() && FChar::IsDigit(Value[End]))
+		while (End < Text.Len() && FChar::IsDigit(Text[End]))
 		{
 			++End;
 		}
-		Out += (Numbers > 0 ? TEXT(".") : TEXT("")) + Value.Mid(Index, End - Index);
-		if (++Numbers >= MaxNumbers || End + 1 >= Value.Len() || Value[End] != TEXT('.'))
+		Parts.Add(Text.Mid(Index, End - Index));
+		if (End + 1 >= Text.Len() || Text[End] != TEXT('.') || !FChar::IsDigit(Text[End + 1]))
 		{
 			break;
 		}
 		Index = End + 1;
 	}
-	return Out.Left(OsVersionMaxLength);
+	if (Parts.Num() == 0)
+	{
+		return FString();
+	}
+	FString Major;
+	if (Platform == TEXT("windows"))
+	{
+		const bool bWindows11 = Parts.Num() >= 3 && Parts[2].Len() <= 9 && FCString::Atoi(*Parts[2]) >= 22000;
+		Major = bWindows11 ? FString(TEXT("11")) : Parts[0];
+	}
+	else if (Platform == TEXT("macos"))
+	{
+		Major = Parts[0] == TEXT("10") && Parts.Num() >= 2 ? Parts[0] + TEXT(".") + Parts[1] : Parts[0];
+	}
+	else if (Platform == TEXT("linux"))
+	{
+		if (Parts.Num() >= 2)
+		{
+			Major = Parts[0] + TEXT(".") + Parts[1];
+		}
+	}
+	else
+	{
+		Major = Parts[0];
+	}
+	// The only form the collector accepts: ^[0-9]{1,5}(\.[0-9]{1,3})?$
+	FString Whole;
+	FString Fraction;
+	if (!Major.Split(TEXT("."), &Whole, &Fraction))
+	{
+		Whole = Major;
+	}
+	else if (Fraction.IsEmpty() || Fraction.Len() > 3)
+	{
+		return FString();
+	}
+	if (Whole.IsEmpty() || Whole.Len() > 5)
+	{
+		return FString();
+	}
+	for (const TCHAR Char : Major)
+	{
+		if (Char != TEXT('.') && (Char < TEXT('0') || Char > TEXT('9')))
+		{
+			return FString();
+		}
+	}
+	return Major;
+}
+
+namespace
+{
+	// sdks/SPEC.md "Device details": the largest band that is not more than the value.
+	const int32 DeviceCpuCoresBands[] = {1, 4, 6, 8, 12, 16};
+	const int32 DeviceMemoryGbBands[] = {1, 4, 8, 12, 16, 24, 32, 64};
+
+	template <SIZE_T N>
+	int32 DeviceBand(int64 Value, const int32 (&Bands)[N])
+	{
+		if (Value < 1)
+		{
+			return 0;
+		}
+		int32 Out = Bands[0];
+		for (const int32 Each : Bands)
+		{
+			if (Each <= Value)
+			{
+				Out = Each;
+			}
+		}
+		return Out;
+	}
+}
+
+int32 FManalensClient::CpuCoresBand(int32 Count)
+{
+	return DeviceBand(Count, DeviceCpuCoresBands);
+}
+
+int32 FManalensClient::MemoryGbBand(double Gb)
+{
+	if (!(Gb > 0.0))
+	{
+		return 0; // 0, below 0, or NaN: unknown
+	}
+	const double Rounded = FMath::RoundHalfFromZero(Gb);
+	if (Rounded >= 64.0)
+	{
+		return 64;
+	}
+	return DeviceBand(static_cast<int64>(Rounded), DeviceMemoryGbBands);
 }
 
 void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
@@ -1680,7 +1771,8 @@ void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
 	ScreenContext.Reset();
 	SystemContext.Reset();
 	// A value the engine does not give (0, empty) or out of range is left out.
-	// Memory under 0.5 GB rounds to 0, which means unknown: left out too.
+	// Only coarse values: the major OS version, and bands of processors and
+	// memory. Memory under 0.5 GB rounds to 0, which means unknown: left out too.
 	if (Details.ScreenWidth >= 1 && Details.ScreenWidth <= ScreenMaxPixels && Details.ScreenHeight >= 1 && Details.ScreenHeight <= ScreenMaxPixels)
 	{
 		ScreenContext = MakeShared<FJsonObject>();
@@ -1688,7 +1780,7 @@ void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
 		ScreenContext->SetField(TEXT("height"), Number(Details.ScreenHeight));
 	}
 	TSharedRef<FJsonObject> System = MakeShared<FJsonObject>();
-	const FString OsVersion = OsVersionOf(DeviceText(Details.OsVersion, OsVersionMaxLength * 2));
+	const FString OsVersion = MajorOsVersion(Details.OsPlatform, DeviceText(Details.OsVersion, 256));
 	if (!OsVersion.IsEmpty())
 	{
 		System->SetStringField(TEXT("os_version"), OsVersion);
@@ -1698,19 +1790,15 @@ void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
 	{
 		System->SetStringField(TEXT("gpu"), Gpu);
 	}
-	const FString Cpu = DeviceText(Details.Cpu, CpuMaxLength);
-	if (!Cpu.IsEmpty())
+	const int32 Cores = CpuCoresBand(Details.CpuCores);
+	if (Cores > 0)
 	{
-		System->SetStringField(TEXT("cpu"), Cpu);
+		System->SetField(TEXT("cpu_cores"), Number(Cores));
 	}
-	if (Details.CpuCores >= 1 && Details.CpuCores <= CpuCoresMax)
+	const int32 MemoryGb = MemoryGbBand(static_cast<double>(Details.MemoryBytes) / (1024.0 * 1024.0 * 1024.0));
+	if (MemoryGb > 0)
 	{
-		System->SetField(TEXT("cpu_cores"), Number(Details.CpuCores));
-	}
-	const int64 MemoryGb = FMath::RoundToInt64(static_cast<double>(Details.MemoryBytes) / (1024.0 * 1024.0 * 1024.0));
-	if (MemoryGb >= 1 && MemoryGb <= MemoryGbMax)
-	{
-		System->SetField(TEXT("memory_gb"), Number(static_cast<double>(MemoryGb)));
+		System->SetField(TEXT("memory_gb"), Number(MemoryGb));
 	}
 	if (System->Values.Num() > 0)
 	{

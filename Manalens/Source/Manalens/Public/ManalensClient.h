@@ -13,25 +13,28 @@ MANALENS_API DECLARE_LOG_CATEGORY_EXTERN(LogManalens, Log, All);
 
 /**
  * Device details (P-2893), as the engine gives them. FManalensClient::Init()
- * reads them once with ReadDeviceDetails and sends them on every event as
- * context.screen and context.system. A value of 0 or an empty string is not
- * known and is not sent. Only model names and coarse numbers: no serial
- * numbers, no device IDs, no driver versions.
+ * reads them once with ReadDeviceDetails and sends coarse values on every
+ * event as context.screen and context.system: the major OS version only, the
+ * GPU model name, and bands of processors and memory (see
+ * FManalensClient::MajorOsVersion, CpuCoresBand, MemoryGbBand). So the values
+ * cannot help to fingerprint a player: no CPU name, no exact core count, no
+ * exact memory, no OS build, no serial numbers, no device IDs, no driver
+ * versions. A value of 0 or an empty string is not known and is not sent.
  */
 struct MANALENS_API FManalensDeviceDetails
 {
 	/** The primary screen (monitor) size in pixels. 0: no display (a dedicated server or a headless run). */
 	int32 ScreenWidth = 0;
 	int32 ScreenHeight = 0;
-	/** FPlatformMisc::GetOSVersion() (on Linux the kernel version). Init() keeps the version numbers only (see FManalensClient::OsVersionOf). */
+	/** The OS family for the OS version rules: "windows", "macos", "linux", or another name (the first number of the version). */
+	FString OsPlatform;
+	/** FPlatformMisc::GetOSVersion() (on Linux the kernel version). Init() sends only the major version (see FManalensClient::MajorOsVersion). */
 	FString OsVersion;
 	/** The GPU model name: GRHIAdapterName, else FPlatformMisc::GetPrimaryGPUBrand(). */
 	FString Gpu;
-	/** FPlatformMisc::GetCPUBrand(). */
-	FString Cpu;
-	/** Logical processors: FPlatformMisc::NumberOfCoresIncludingHyperthreads(). */
+	/** Logical processors: FPlatformMisc::NumberOfCoresIncludingHyperthreads(). Init() sends the band (see FManalensClient::CpuCoresBand). */
 	int32 CpuCores = 0;
-	/** Physical memory in bytes: FPlatformMemory::GetConstants().TotalPhysical. */
+	/** Physical memory in bytes: FPlatformMemory::GetConstants().TotalPhysical. Init() sends the band of the rounded GB (see FManalensClient::MemoryGbBand). */
 	uint64 MemoryBytes = 0;
 };
 
@@ -154,7 +157,7 @@ class MANALENS_API FManalensClient
 {
 public:
 	static constexpr const TCHAR* LibraryName = TEXT("Manalens Unreal SDK");
-	static constexpr const TCHAR* LibraryVersion = TEXT("0.6.0");
+	static constexpr const TCHAR* LibraryVersion = TEXT("0.12.0");
 	/** The source of an error: a Track Error call, or an automatic capture. */
 	static constexpr const TCHAR* SourceManual = TEXT("manual");
 	static constexpr const TCHAR* SourceAuto = TEXT("auto");
@@ -197,13 +200,9 @@ public:
 	/** ReadStoreAppId: Steam may start after the plugin, so the client reads again every StoreAppIdRetrySeconds, at most this many reads in all. */
 	static constexpr int32 StoreAppIdReads = 6;
 	static constexpr double StoreAppIdRetrySeconds = 10.0;
-	/** Device details (P-2893): the longest context.system strings and the largest numbers the collector accepts. */
-	static constexpr int32 OsVersionMaxLength = 64;
+	/** Device details (P-2893): the longest GPU name and the largest screen size the collector accepts. */
 	static constexpr int32 GpuMaxLength = 128;
-	static constexpr int32 CpuMaxLength = 128;
 	static constexpr int32 ScreenMaxPixels = 100000;
-	static constexpr int32 CpuCoresMax = 1024;
-	static constexpr int64 MemoryGbMax = 65536;
 	/** Protected traits (P-2814): only a server with the secret key may set them. Traits() does not send them. */
 	static const TArray<FString>& ProtectedTraits();
 	/**
@@ -305,19 +304,26 @@ public:
 	 * The device details from the engine: the primary display of
 	 * FDisplayMetrics (none on a dedicated server or when the game cannot
 	 * render), FPlatformMisc::GetOSVersion(), GRHIAdapterName (else
-	 * FPlatformMisc::GetPrimaryGPUBrand()), FPlatformMisc::GetCPUBrand(),
+	 * FPlatformMisc::GetPrimaryGPUBrand()),
 	 * FPlatformMisc::NumberOfCoresIncludingHyperthreads(), and
 	 * FPlatformMemory::GetConstants().TotalPhysical. Call it on the game thread.
 	 */
 	static FManalensDeviceDetails ReadEngineDeviceDetails();
 	/**
-	 * The OS version numbers of a version text, without the OS name: at most
-	 * MaxNumbers numbers from the first digit on. "10.0.22631.1.256.64bit"
-	 * (Windows) gives "10.0.22631", "14.5" (macOS) gives "14.5". On Linux the
-	 * engine reader passes the kernel version with 2: "6.5.0-35-generic" gives
-	 * "6.5". No digit: empty.
+	 * The major OS version (sdks/SPEC.md "Device details"), or empty when the
+	 * version does not give a match. The version is the numbers at its start
+	 * (after spaces). Platform "windows": a build (the third number,
+	 * "10.0.22631.1.256.64bit") of 22000 or more is "11", else the first
+	 * number. "macos": the first number, or the first two when the first is 10
+	 * ("10.15"). "linux": the first two numbers of the kernel
+	 * ("6.5.0-41-generic" is "6.5"). Another platform: the first number. The
+	 * result must match ^[0-9]{1,5}(\.[0-9]{1,3})?$, else it is empty.
 	 */
-	static FString OsVersionOf(const FString& Value, int32 MaxNumbers = 3);
+	static FString MajorOsVersion(const FString& Platform, const FString& Version);
+	/** The band of logical processors: the largest of 1, 4, 6, 8, 12, 16 that is not more than Count. 0: unknown. */
+	static int32 CpuCoresBand(int32 Count);
+	/** The band of memory: Gb rounded to the nearest GB, then the largest of 1, 4, 8, 12, 16, 24, 32, 64 that is not more than it. 0: unknown (also when it rounds to 0). */
+	static int32 MemoryGbBand(double Gb);
 	/** context.screen, or nullptr when it is not sent. Set once in Init(). */
 	const TSharedPtr<FJsonObject>& GetScreenContext() const { return ScreenContext; }
 	/** context.system, or nullptr when it is not sent. Set once in Init(). */

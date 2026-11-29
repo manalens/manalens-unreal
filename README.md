@@ -112,16 +112,16 @@ The plugin reads coarse device details once at start and adds the same values to
 | Key | Value | Engine source |
 | --- | --- | --- |
 | `context.screen.width`, `.height` | The primary screen (monitor) size in pixels | The primary display of `FDisplayMetrics::RebuildDisplayMetrics` |
-| `context.system.os_version` | The OS version only, for example `10.0.22631` or `14.5`. On Linux, the kernel version (for example `6.5`) | `FPlatformMisc::GetOSVersion()`; on Linux the kernel version of `FPlatformMisc::GetOSVersions()` |
+| `context.system.os_version` | The major OS version only: `11` or `10` on Windows (a build of 22000 or more is `11`), `14` on macOS (`10.15` for macOS 10), `6.5` on Linux (the first two numbers of the kernel), the first number on other platforms. Not the OS build | `FPlatformMisc::GetOSVersion()`; on Linux the kernel version of `FPlatformMisc::GetOSVersions()` |
 | `context.system.gpu` | The GPU model name, for example `NVIDIA GeForce RTX 3060` | `GRHIAdapterName`, else `FPlatformMisc::GetPrimaryGPUBrand()` |
-| `context.system.cpu` | The CPU model name | `FPlatformMisc::GetCPUBrand()` |
-| `context.system.cpu_cores` | Logical processors | `FPlatformMisc::NumberOfCoresIncludingHyperthreads()` |
-| `context.system.memory_gb` | Physical memory in GB, rounded to the nearest integer | `FPlatformMemory::GetConstants().TotalPhysical` |
+| `context.system.cpu_cores` | The band of logical processors: `1` (under 4), `4`, `6`, `8`, `12`, or `16` (16 or more) | `FPlatformMisc::NumberOfCoresIncludingHyperthreads()` |
+| `context.system.memory_gb` | The band of physical memory, rounded to the nearest GB: `1` (under 4 GB), `4`, `8`, `12`, `16`, `24`, `32`, or `64` (64 GB or more) | `FPlatformMemory::GetConstants().TotalPhysical` |
 
-- A value that the engine does not give is not sent. Memory under 0.5 GB rounds to 0 and is not sent. An empty object is not sent. A dedicated server, or a game that cannot render (`-nullrhi`), sends no `screen`.
-- In strings, control characters become spaces. Then the strings are trimmed and cut: `os_version` to 64 characters, `gpu` and `cpu` to 128.
+- The plugin sends the largest band that is not more than the value. For example, 13 logical processors send `12`, and 23 GB of memory sends `16`.
+- A value that the engine does not give is not sent. Memory under 0.5 GB rounds to 0 and is not sent. A version that does not give a match is not sent. An empty object is not sent. A dedicated server, or a game that cannot render (`-nullrhi`), sends no `screen`.
+- In the GPU name, control characters become spaces. Then the name is trimmed and cut to 128 characters.
 - `BeforeSend` can read `screen` and `system`, but cannot change them: the plugin keeps the original values.
-- Privacy: only model names and coarse numbers. No serial numbers, device IDs, driver versions, or MAC addresses. Manalens uses the values as dimensions (for example resolution, GPU, and memory band), not to identify a player.
+- Privacy: the values are coarse on purpose, so they cannot help to fingerprint a player. No CPU name, no exact core count, no exact memory, no OS build, no serial numbers, no device IDs, no driver versions, and no MAC addresses. Manalens uses the values as dimensions (for example resolution, GPU, and memory band), not to identify a player.
 
 ## Crash stacks
 

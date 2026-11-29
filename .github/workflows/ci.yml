@@ -2,7 +2,8 @@
 # The release workflow (release.yml) calls this workflow too.
 #
 # GitHub-hosted runners have no Unreal Engine, so this runs only cheap checks:
-# Manalens.uplugin is valid JSON, VersionName equals the top CHANGELOG heading,
+# Manalens.uplugin is valid JSON, VersionName equals the top CHANGELOG heading
+# and FManalensClient::LibraryVersion,
 # and no build output or binary file is committed. The full tests (the plugin
 # build, the automation tests, and the request fixtures) run with
 # Tests/run-tests.sh on a machine with Unreal Engine (CONTRIBUTING.md).
@@ -65,6 +66,13 @@ jobs:
           TOP=$(sed -n 's/^## \([^ ]*\).*/\1/p' CHANGELOG.md | grep -vx Unreleased | head -n 1)
           echo "Manalens.uplugin: $VERSION, CHANGELOG top heading: $TOP"
           test "$VERSION" = "$TOP" || { echo "::error::VersionName ($VERSION) and the top CHANGELOG heading ($TOP) differ"; exit 1; }
+
+      - name: LibraryVersion equals VersionName
+        run: |
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('Manalens/Manalens.uplugin', 'utf8')).VersionName")
+          LIBRARY=$(sed -n 's/.*LibraryVersion = TEXT("\([^"]*\)");.*/\1/p' Manalens/Source/Manalens/Public/ManalensClient.h)
+          echo "Manalens.uplugin: $VERSION, FManalensClient::LibraryVersion: $LIBRARY"
+          test "$VERSION" = "$LIBRARY" || { echo "::error::LibraryVersion ($LIBRARY) and VersionName ($VERSION) differ"; exit 1; }
 
       - name: No build output or binaries committed
         run: |
