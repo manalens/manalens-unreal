@@ -3,6 +3,7 @@
 ## 0.11.1 (2026-11-29)
 
 - Smaller public API (P-2905): `FManalensClient::ReadStoreAppId`, `GetStoreAppId()`, `IsStoreAppId()`, and the constants `StoreAppIdMaxLength`, `StoreAppIdReads`, and `StoreAppIdRetrySeconds` are now private. `UManalensSubsystem` (it sets `ReadStoreAppId` from the Steam Online Subsystem) and the test `Manalens.Context.StoreAppId` are friends of the class. The setting **Store App ID** (`FManalensConfig::StoreAppId`) does not change. The behavior does not change, and the request fixtures do not change.
+- Fix: events sent `library_version` and `version` "0.6.0" since 0.6.0. They now send the plugin version (0.11.1).
 
 ## 0.11.0 (2026-11-29)
 
