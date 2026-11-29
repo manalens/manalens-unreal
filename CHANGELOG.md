@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1 (2026-11-29)
+
+- Smaller public API (P-2905): `FManalensClient::ReadStoreAppId`, `GetStoreAppId()`, `IsStoreAppId()`, and the constants `StoreAppIdMaxLength`, `StoreAppIdReads`, and `StoreAppIdRetrySeconds` are now private. `UManalensSubsystem` (it sets `ReadStoreAppId` from the Steam Online Subsystem) and the test `Manalens.Context.StoreAppId` are friends of the class. The setting **Store App ID** (`FManalensConfig::StoreAppId`) does not change. The behavior does not change, and the request fixtures do not change.
+
 ## 0.11.0 (2026-11-29)
 
 - Store app ID (P-2905): every event has `context.app.store_app_id`, the Steam App ID of the running build as text (for example `"1234560"`). A Steam demo has its own App ID, so Manalens can tell the demo from the full game. With the Steam Online Subsystem loaded, the plugin reads it with `IOnlineSubsystem::GetAppId()` (`SteamUtils()->GetAppID()`), with no code from the game. Until Steam starts the value is `0`, and the client reads again from `Update()` every 10 seconds, at most 6 reads in all (about one minute), as Steam Link does. It reads only the App ID. The new setting **Store App ID** (`FManalensConfig::StoreAppId`) sets the value by hand and wins over Steam. Only 1 to 10 digits are sent; another value is ignored with a warning. Without a value and without Steam, the key is absent. New on `FManalensClient`: `ReadStoreAppId`, `GetStoreAppId()`, and `IsStoreAppId()`. Test: `Manalens.Context.StoreAppId`. The test harness has no store API, so the request fixtures do not change.

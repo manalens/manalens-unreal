@@ -168,11 +168,6 @@ public:
 	/** bSteamLink: tries to get a ticket (Steam may start after the plugin), one every SteamLinkRetrySeconds. */
 	static constexpr int32 SteamLinkTries = 6;
 	static constexpr double SteamLinkRetrySeconds = 10.0;
-	/** context.app.store_app_id: at most this many digits. */
-	static constexpr int32 StoreAppIdMaxLength = 10;
-	/** ReadStoreAppId: Steam may start after the plugin, so the client reads again every StoreAppIdRetrySeconds, at most this many reads in all. */
-	static constexpr int32 StoreAppIdReads = 6;
-	static constexpr double StoreAppIdRetrySeconds = 10.0;
 	/** Protected traits (P-2814): only a server with the secret key may set them. Traits() does not send them. */
 	static const TArray<FString>& ProtectedTraits();
 	/**
@@ -254,15 +249,6 @@ public:
 	 * replace it.
 	 */
 	TFunction<FString(const FString& /*Name*/)> ReadEnvironment;
-	/**
-	 * The store's app ID of the running build (P-2905), or empty or "0" when the
-	 * store API is not started yet. Used only when Config.StoreAppId is empty.
-	 * Init() calls it, and Update() again every StoreAppIdRetrySeconds until it
-	 * gives a value, at most StoreAppIdReads calls in all. UManalensSubsystem
-	 * sets it to IOnlineSubsystem::GetAppId() of the Steam Online Subsystem
-	 * (SteamUtils()->GetAppID()). Empty function: no store API.
-	 */
-	TFunction<FString()> ReadStoreAppId;
 
 	/** Checks the options and starts. Returns false and logs why when an option is wrong. */
 	bool Init(const FManalensConfig& InConfig);
@@ -290,10 +276,6 @@ public:
 	void LinkSteamTicket(const TArray<uint8>& Ticket);
 	/** LinkSteamTicket() with the ticket as a hex string (32 to 4096 hex characters). */
 	void LinkSteamTicketHex(const FString& TicketHex);
-	/** context.app.store_app_id: Config.StoreAppId, or the value of ReadStoreAppId. Empty: not sent. */
-	const FString& GetStoreAppId() const { return StoreAppId; }
-	/** true when the text can be context.app.store_app_id: 1 to StoreAppIdMaxLength ASCII digits. */
-	static bool IsStoreAppId(const FString& Value);
 	/** The URL of LinkSteamTicket(). */
 	const FString& GetLinkUrl() const { return LinkUrlValue; }
 	/** true when a batch of this launch was accepted (2xx) at least SteamLinkDelaySeconds ago: bSteamLink links only then. */
@@ -430,6 +412,30 @@ public:
 	static bool IsEditorLogCategory(const FString& Category);
 
 private:
+	// The store app ID (P-2905) is internal: UManalensSubsystem sets ReadStoreAppId,
+	// and the test Manalens.Context.StoreAppId reads the rest. Games set only
+	// FManalensConfig::StoreAppId (the Store App ID setting).
+	friend class UManalensSubsystem;
+	friend class FManalensStoreAppIdTest;
+	/** context.app.store_app_id: at most this many digits. */
+	static constexpr int32 StoreAppIdMaxLength = 10;
+	/** ReadStoreAppId: Steam may start after the plugin, so the client reads again every StoreAppIdRetrySeconds, at most this many reads in all. */
+	static constexpr int32 StoreAppIdReads = 6;
+	static constexpr double StoreAppIdRetrySeconds = 10.0;
+	/**
+	 * The store's app ID of the running build (P-2905), or empty or "0" when the
+	 * store API is not started yet. Used only when Config.StoreAppId is empty.
+	 * Init() calls it, and Update() again every StoreAppIdRetrySeconds until it
+	 * gives a value, at most StoreAppIdReads calls in all. UManalensSubsystem
+	 * sets it to IOnlineSubsystem::GetAppId() of the Steam Online Subsystem
+	 * (SteamUtils()->GetAppID()). Empty function: no store API.
+	 */
+	TFunction<FString()> ReadStoreAppId;
+	/** context.app.store_app_id: Config.StoreAppId, or the value of ReadStoreAppId. Empty: not sent. */
+	const FString& GetStoreAppId() const { return StoreAppId; }
+	/** true when the text can be context.app.store_app_id: 1 to StoreAppIdMaxLength ASCII digits. */
+	static bool IsStoreAppId(const FString& Value);
+
 	struct FQueueEntry
 	{
 		double At = 0.0;
