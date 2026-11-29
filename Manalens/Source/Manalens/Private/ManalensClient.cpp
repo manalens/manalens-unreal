@@ -1589,10 +1589,18 @@ TSharedRef<FJsonObject> FManalensClient::BuildContext() const
 
 namespace
 {
-	/** Trimmed and cut to MaxLength characters (the collector refuses a longer value). */
+	/** Control characters become spaces; then trimmed and cut to MaxLength characters (the collector refuses a longer value). */
 	FString DeviceText(const FString& Value, int32 MaxLength)
 	{
-		return Value.TrimStartAndEnd().Left(MaxLength).TrimEnd();
+		FString Out = Value;
+		for (TCHAR& Char : Out)
+		{
+			if (Char < 0x20 || (Char >= 0x7F && Char <= 0x9F))
+			{
+				Char = TEXT(' ');
+			}
+		}
+		return Out.TrimStartAndEnd().Left(MaxLength).TrimEnd();
 	}
 }
 
@@ -1611,7 +1619,16 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 		Out.ScreenWidth = Metrics.PrimaryDisplayWidth;
 		Out.ScreenHeight = Metrics.PrimaryDisplayHeight;
 	}
+#if PLATFORM_LINUX
+	// On Linux GetOSVersion() is the distribution ("ubuntu22.04"). Send the
+	// kernel version number (major.minor, for example "6.5"), as the Unity SDK does.
+	FString OsLabel;
+	FString KernelVersion;
+	FPlatformMisc::GetOSVersions(OsLabel, KernelVersion);
+	Out.OsVersion = OsVersionOf(KernelVersion, 2);
+#else
 	Out.OsVersion = FPlatformMisc::GetOSVersion();
+#endif
 	// GRHIAdapterName is empty before the RHI starts and with NullRHI.
 	Out.Gpu = GRHIAdapterName.TrimStartAndEnd();
 	if (Out.Gpu.IsEmpty())
@@ -1632,7 +1649,7 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 	return Out;
 }
 
-FString FManalensClient::OsVersionOf(const FString& Value)
+FString FManalensClient::OsVersionOf(const FString& Value, int32 MaxNumbers)
 {
 	int32 Start = 0;
 	while (Start < Value.Len() && !FChar::IsDigit(Value[Start]))
@@ -1649,7 +1666,7 @@ FString FManalensClient::OsVersionOf(const FString& Value)
 			++End;
 		}
 		Out += (Numbers > 0 ? TEXT(".") : TEXT("")) + Value.Mid(Index, End - Index);
-		if (++Numbers == 3 || End + 1 >= Value.Len() || Value[End] != TEXT('.'))
+		if (++Numbers >= MaxNumbers || End + 1 >= Value.Len() || Value[End] != TEXT('.'))
 		{
 			break;
 		}
@@ -1663,6 +1680,7 @@ void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
 	ScreenContext.Reset();
 	SystemContext.Reset();
 	// A value the engine does not give (0, empty) or out of range is left out.
+	// Memory under 0.5 GB rounds to 0, which means unknown: left out too.
 	if (Details.ScreenWidth >= 1 && Details.ScreenWidth <= ScreenMaxPixels && Details.ScreenHeight >= 1 && Details.ScreenHeight <= ScreenMaxPixels)
 	{
 		ScreenContext = MakeShared<FJsonObject>();
@@ -1690,7 +1708,7 @@ void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
 		System->SetField(TEXT("cpu_cores"), Number(Details.CpuCores));
 	}
 	const int64 MemoryGb = FMath::RoundToInt64(static_cast<double>(Details.MemoryBytes) / (1024.0 * 1024.0 * 1024.0));
-	if (Details.MemoryBytes > 0 && MemoryGb <= MemoryGbMax)
+	if (MemoryGb >= 1 && MemoryGb <= MemoryGbMax)
 	{
 		System->SetField(TEXT("memory_gb"), Number(static_cast<double>(MemoryGb)));
 	}

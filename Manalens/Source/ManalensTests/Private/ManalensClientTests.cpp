@@ -1753,7 +1753,7 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		H.Device.ScreenHeight = 0; // no height: no screen object
 		H.Device.OsVersion = TEXT("no version");
 		H.Device.Gpu = TEXT("  ") + FString::ChrN(200, TEXT('G')) + TEXT("  ");
-		H.Device.Cpu = TEXT("  Apple M2  ");
+		H.Device.Cpu = TEXT("  Apple\tM2\n");
 		H.Device.CpuCores = 0;
 		H.Device.MemoryBytes = 0;
 		TSharedRef<FManalensClient> Client = H.Start();
@@ -1762,7 +1762,7 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		const TSharedPtr<FJsonObject> System = Context->GetObjectField(TEXT("system"));
 		TestFalse(TEXT("no os_version without a digit"), System->HasField(TEXT("os_version")));
 		TestEqual(TEXT("gpu cut to 128"), System->GetStringField(TEXT("gpu")), FString::ChrN(FManalensClient::GpuMaxLength, TEXT('G')));
-		TestEqual(TEXT("cpu trimmed"), System->GetStringField(TEXT("cpu")), FString(TEXT("Apple M2")));
+		TestEqual(TEXT("cpu: control characters to spaces, trimmed"), System->GetStringField(TEXT("cpu")), FString(TEXT("Apple M2")));
 		TestFalse(TEXT("no cpu_cores of 0"), System->HasField(TEXT("cpu_cores")));
 		TestFalse(TEXT("no memory_gb of 0 bytes"), System->HasField(TEXT("memory_gb")));
 	}
@@ -1779,12 +1779,43 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("no cpu_cores over 1024"), Context->GetObjectField(TEXT("system"))->HasField(TEXT("cpu_cores")));
 		TestEqual(TEXT("memory_gb rounds up"), Context->GetObjectField(TEXT("system"))->GetIntegerField(TEXT("memory_gb")), 9);
 	}
+	{
+		// Memory under 0.5 GB rounds to 0 (unknown): left out.
+		FHarness H;
+		H.bHold = true;
+		H.Device.MemoryBytes = 400ull * 1024 * 1024;
+		TSharedRef<FManalensClient> Client = H.Start();
+		TestFalse(TEXT("no memory_gb of 0"), ContextOf(Queued(*Client).Last())->GetObjectField(TEXT("system"))->HasField(TEXT("memory_gb")));
+	}
+	{
+		// BeforeSend can read screen and system but cannot change them.
+		FHarness H;
+		H.bHold = true;
+		TSharedRef<FManalensClient> Client = H.Start();
+		int32 Seen = 0;
+		Client->BeforeSend = [&Seen](TSharedPtr<FJsonObject> Event)
+		{
+			const TSharedPtr<FJsonObject> Context = Event->GetObjectField(TEXT("context"));
+			if (Context->GetObjectField(TEXT("system"))->GetStringField(TEXT("gpu")) == TEXT("NVIDIA GeForce RTX 3060"))
+			{
+				++Seen;
+			}
+			Context->GetObjectField(TEXT("system"))->SetStringField(TEXT("gpu"), TEXT("changed"));
+			Context->RemoveField(TEXT("screen"));
+			return Event;
+		};
+		Client->Track(TEXT("level_start"));
+		const TSharedPtr<FJsonObject> Context = ContextOf(Queued(*Client).Last());
+		TestEqual(TEXT("BeforeSend reads system"), Seen, 1);
+		TestEqual(TEXT("gpu is the original"), Context->GetObjectField(TEXT("system"))->GetStringField(TEXT("gpu")), FString(TEXT("NVIDIA GeForce RTX 3060")));
+		TestTrue(TEXT("screen is the original"), Context->HasField(TEXT("screen")));
+	}
 	TestEqual(TEXT("Windows"), FManalensClient::OsVersionOf(TEXT("10.0.22631.1.256.64bit")), FString(TEXT("10.0.22631")));
 	TestEqual(TEXT("macOS"), FManalensClient::OsVersionOf(TEXT("14.5")), FString(TEXT("14.5")));
 	TestEqual(TEXT("macOS with a patch"), FManalensClient::OsVersionOf(TEXT("15.1.1")), FString(TEXT("15.1.1")));
 	TestEqual(TEXT("Linux: no name"), FManalensClient::OsVersionOf(TEXT("ubuntu22.04")), FString(TEXT("22.04")));
 	TestEqual(TEXT("SteamOS"), FManalensClient::OsVersionOf(TEXT("steamos3.6.19")), FString(TEXT("3.6.19")));
-	TestEqual(TEXT("a kernel version"), FManalensClient::OsVersionOf(TEXT("arch6.5.0-35-generic")), FString(TEXT("6.5.0")));
+	TestEqual(TEXT("a Linux kernel version"), FManalensClient::OsVersionOf(TEXT("6.5.0-35-generic"), 2), FString(TEXT("6.5")));
 	TestEqual(TEXT("a trailing dot"), FManalensClient::OsVersionOf(TEXT("10.")), FString(TEXT("10")));
 	TestEqual(TEXT("no digit"), FManalensClient::OsVersionOf(TEXT("arch")), FString());
 	TestEqual(TEXT("empty"), FManalensClient::OsVersionOf(FString()), FString());

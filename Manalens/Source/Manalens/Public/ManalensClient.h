@@ -23,7 +23,7 @@ struct MANALENS_API FManalensDeviceDetails
 	/** The primary screen (monitor) size in pixels. 0: no display (a dedicated server or a headless run). */
 	int32 ScreenWidth = 0;
 	int32 ScreenHeight = 0;
-	/** FPlatformMisc::GetOSVersion(). Init() keeps the version numbers only (see FManalensClient::OsVersionOf). */
+	/** FPlatformMisc::GetOSVersion() (on Linux the kernel version). Init() keeps the version numbers only (see FManalensClient::OsVersionOf). */
 	FString OsVersion;
 	/** The GPU model name: GRHIAdapterName, else FPlatformMisc::GetPrimaryGPUBrand(). */
 	FString Gpu;
@@ -311,12 +311,13 @@ public:
 	 */
 	static FManalensDeviceDetails ReadEngineDeviceDetails();
 	/**
-	 * The OS version numbers of an FPlatformMisc::GetOSVersion() value, without
-	 * the OS name: at most three numbers from the first digit on.
-	 * "10.0.22631.1.256.64bit" (Windows) gives "10.0.22631", "14.5" (macOS)
-	 * gives "14.5", "ubuntu22.04" (Linux) gives "22.04". No digit: empty.
+	 * The OS version numbers of a version text, without the OS name: at most
+	 * MaxNumbers numbers from the first digit on. "10.0.22631.1.256.64bit"
+	 * (Windows) gives "10.0.22631", "14.5" (macOS) gives "14.5". On Linux the
+	 * engine reader passes the kernel version with 2: "6.5.0-35-generic" gives
+	 * "6.5". No digit: empty.
 	 */
-	static FString OsVersionOf(const FString& Value);
+	static FString OsVersionOf(const FString& Value, int32 MaxNumbers = 3);
 	/** context.screen, or nullptr when it is not sent. Set once in Init(). */
 	const TSharedPtr<FJsonObject>& GetScreenContext() const { return ScreenContext; }
 	/** context.system, or nullptr when it is not sent. Set once in Init(). */
@@ -534,7 +535,7 @@ private:
 	void SendTraits(const TSharedRef<FJsonObject>& Values);
 	void UpdateLink();
 	void UpdateSteamLink();
-	/** Sets ScreenContext and SystemContext from the details: trimmed, cut, and only the values the collector accepts. */
+	/** Sets ScreenContext and SystemContext from the details: control characters to spaces, trimmed, cut, and only the values the collector accepts. */
 	void SetDeviceDetails(const FManalensDeviceDetails& Details);
 	/** One call of ReadStoreAppId when a read is left and due. */
 	void UpdateStoreAppId();
