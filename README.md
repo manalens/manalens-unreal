@@ -96,6 +96,15 @@ The engine reports `None` from its own network monitor: Network List Manager on 
 
 Steam sets the environment variable `SteamDeck=1` on a Steam Deck. The plugin reads it once at start. On a Steam Deck, every event has `context.app.device` = `steam_deck`. On other devices, the event has no `device` key. `context.app.platform` does not change: it is `linux` on SteamOS and `windows` on a Steam Deck with Windows.
 
+## Store app ID (demo or full game)
+
+Every event has `context.app.store_app_id`, the Steam App ID of the running build as text (for example `"1234560"`). A Steam demo has its own App ID, so Manalens can tell demo players from full game players.
+
+- With the Steam Online Subsystem (the OnlineSubsystemSteam plugin enabled and `DefaultPlatformService=Steam`) and Steam running, the plugin reads it with `IOnlineSubsystem::GetAppId()` (which is `SteamUtils()->GetAppID()`). No code from your game.
+- If Steam starts after the plugin, the plugin reads again every 10 seconds, for about one minute. Events before that have no key. The plugin reads only the App ID from Steam.
+- To set it yourself, set **Store App ID** in Project Settings > Plugins > Manalens > Build (`StoreAppId="1234560"` in `[/Script/Manalens.ManalensSettings]`). Your value wins. Only 1 to 10 digits are sent; another value is ignored with a warning.
+- Without a value and without the Steam Online Subsystem, there is no key.
+
 ## Crash stacks
 
 After a crash, the next launch sends `game_crash`. On Windows, macOS, and Linux it also says where the game crashed. The plugin installs no crash handler: when the game crashes, the engine itself writes a crash folder with `CrashContext.runtime-xml`. At the next launch, the plugin reads the call stack and the error message from that file and adds `stack`, `error_type` (for example `EXCEPTION_ACCESS_VIOLATION` or `SIGSEGV`), `message`, `fingerprint`, `crash_source` (`unreal_crash_folder`), and `symbolicated` to `game_crash`.

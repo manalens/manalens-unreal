@@ -122,6 +122,7 @@ void UManalensSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	}
 	Config.Build = GIsEditor && !Settings->EditorBuild.IsEmpty() ? Settings->EditorBuild : Settings->Build;
 	Config.Storefront = UManalensSettings::StorefrontValue(Settings->Storefront);
+	Config.StoreAppId = Settings->StoreAppId.TrimStartAndEnd();
 	Config.Platform = Settings->Platform.TrimStartAndEnd();
 	Config.bConsentRequired = Settings->bConsentRequired;
 	Config.bSteamLink = Settings->bSteamLink;
@@ -197,6 +198,14 @@ void UManalensSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 				}));
 		};
 	}
+	// The store's app ID (P-2905): the Steam App ID from the Steam Online Subsystem
+	// (SteamUtils()->GetAppID()), only when it is loaded. "0" until Steam starts.
+	// The Store App ID setting wins. Only the App ID is read.
+	Client->ReadStoreAppId = []()
+	{
+		IOnlineSubsystem* Steam = IOnlineSubsystem::IsLoaded(STEAM_SUBSYSTEM) ? IOnlineSubsystem::Get(STEAM_SUBSYSTEM) : nullptr;
+		return Steam ? Steam->GetAppId() : FString();
+	};
 	if (!Client->Init(Config))
 	{
 		Client.Reset();
