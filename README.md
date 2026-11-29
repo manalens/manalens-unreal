@@ -105,6 +105,23 @@ Every event has `context.app.store_app_id`, the Steam App ID of the running buil
 - To set it yourself, set **Store App ID** in Project Settings > Plugins > Manalens > Build (`StoreAppId="1234560"` in `[/Script/Manalens.ManalensSettings]`). Your value wins. Only 1 to 10 digits are sent; another value is ignored with a warning.
 - Without a value and without the Steam Online Subsystem, there is no key.
 
+## Device details
+
+The plugin reads coarse device details once at start and adds the same values to every event:
+
+| Key | Value | Engine source |
+| --- | --- | --- |
+| `context.screen.width`, `.height` | The primary screen (monitor) size in pixels | The primary display of `FDisplayMetrics::RebuildDisplayMetrics` |
+| `context.system.os_version` | The OS version only, for example `10.0.22631` or `14.5` | `FPlatformMisc::GetOSVersion()` |
+| `context.system.gpu` | The GPU model name, for example `NVIDIA GeForce RTX 3060` | `GRHIAdapterName`, else `FPlatformMisc::GetPrimaryGPUBrand()` |
+| `context.system.cpu` | The CPU model name | `FPlatformMisc::GetCPUBrand()` |
+| `context.system.cpu_cores` | Logical processors | `FPlatformMisc::NumberOfCoresIncludingHyperthreads()` |
+| `context.system.memory_gb` | Physical memory in GB, rounded to the nearest integer | `FPlatformMemory::GetConstants().TotalPhysical` |
+
+- A value that the engine does not give is not sent. An empty object is not sent. A dedicated server, or a game that cannot render (`-nullrhi`), sends no `screen`.
+- Strings are trimmed and cut: `os_version` to 64 characters, `gpu` and `cpu` to 128.
+- Privacy: only model names and coarse numbers. No serial numbers, device IDs, driver versions, or MAC addresses. Manalens uses the values as dimensions (for example resolution, GPU, and memory band), not to identify a player.
+
 ## Crash stacks
 
 After a crash, the next launch sends `game_crash`. On Windows, macOS, and Linux it also says where the game crashed. The plugin installs no crash handler: when the game crashes, the engine itself writes a crash folder with `CrashContext.runtime-xml`. At the next launch, the plugin reads the call stack and the error message from that file and adds `stack`, `error_type` (for example `EXCEPTION_ACCESS_VIOLATION` or `SIGSEGV`), `message`, `fingerprint`, `crash_source` (`unreal_crash_folder`), and `symbolicated` to `game_crash`.

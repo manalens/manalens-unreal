@@ -11,6 +11,30 @@
 
 MANALENS_API DECLARE_LOG_CATEGORY_EXTERN(LogManalens, Log, All);
 
+/**
+ * Device details (P-2893), as the engine gives them. FManalensClient::Init()
+ * reads them once with ReadDeviceDetails and sends them on every event as
+ * context.screen and context.system. A value of 0 or an empty string is not
+ * known and is not sent. Only model names and coarse numbers: no serial
+ * numbers, no device IDs, no driver versions.
+ */
+struct MANALENS_API FManalensDeviceDetails
+{
+	/** The primary screen (monitor) size in pixels. 0: no display (a dedicated server or a headless run). */
+	int32 ScreenWidth = 0;
+	int32 ScreenHeight = 0;
+	/** FPlatformMisc::GetOSVersion(). Init() keeps the version numbers only (see FManalensClient::OsVersionOf). */
+	FString OsVersion;
+	/** The GPU model name: GRHIAdapterName, else FPlatformMisc::GetPrimaryGPUBrand(). */
+	FString Gpu;
+	/** FPlatformMisc::GetCPUBrand(). */
+	FString Cpu;
+	/** Logical processors: FPlatformMisc::NumberOfCoresIncludingHyperthreads(). */
+	int32 CpuCores = 0;
+	/** Physical memory in bytes: FPlatformMemory::GetConstants().TotalPhysical. */
+	uint64 MemoryBytes = 0;
+};
+
 /** Options of the client. UManalensSubsystem fills them from the project settings. */
 struct MANALENS_API FManalensConfig
 {
@@ -173,6 +197,13 @@ public:
 	/** ReadStoreAppId: Steam may start after the plugin, so the client reads again every StoreAppIdRetrySeconds, at most this many reads in all. */
 	static constexpr int32 StoreAppIdReads = 6;
 	static constexpr double StoreAppIdRetrySeconds = 10.0;
+	/** Device details (P-2893): the longest context.system strings and the largest numbers the collector accepts. */
+	static constexpr int32 OsVersionMaxLength = 64;
+	static constexpr int32 GpuMaxLength = 128;
+	static constexpr int32 CpuMaxLength = 128;
+	static constexpr int32 ScreenMaxPixels = 100000;
+	static constexpr int32 CpuCoresMax = 1024;
+	static constexpr int64 MemoryGbMax = 65536;
 	/** Protected traits (P-2814): only a server with the secret key may set them. Traits() does not send them. */
 	static const TArray<FString>& ProtectedTraits();
 	/**
@@ -263,6 +294,33 @@ public:
 	 * (SteamUtils()->GetAppID()). Empty function: no store API.
 	 */
 	TFunction<FString()> ReadStoreAppId;
+	/**
+	 * Reads the device details (P-2893). Init() calls it once; every event then
+	 * has the same context.screen and context.system. The default reads the
+	 * engine (FManalensClient::ReadEngineDeviceDetails). Tests replace it.
+	 * Empty function: no device details.
+	 */
+	TFunction<FManalensDeviceDetails()> ReadDeviceDetails;
+	/**
+	 * The device details from the engine: the primary display of
+	 * FDisplayMetrics (none on a dedicated server or when the game cannot
+	 * render), FPlatformMisc::GetOSVersion(), GRHIAdapterName (else
+	 * FPlatformMisc::GetPrimaryGPUBrand()), FPlatformMisc::GetCPUBrand(),
+	 * FPlatformMisc::NumberOfCoresIncludingHyperthreads(), and
+	 * FPlatformMemory::GetConstants().TotalPhysical. Call it on the game thread.
+	 */
+	static FManalensDeviceDetails ReadEngineDeviceDetails();
+	/**
+	 * The OS version numbers of an FPlatformMisc::GetOSVersion() value, without
+	 * the OS name: at most three numbers from the first digit on.
+	 * "10.0.22631.1.256.64bit" (Windows) gives "10.0.22631", "14.5" (macOS)
+	 * gives "14.5", "ubuntu22.04" (Linux) gives "22.04". No digit: empty.
+	 */
+	static FString OsVersionOf(const FString& Value);
+	/** context.screen, or nullptr when it is not sent. Set once in Init(). */
+	const TSharedPtr<FJsonObject>& GetScreenContext() const { return ScreenContext; }
+	/** context.system, or nullptr when it is not sent. Set once in Init(). */
+	const TSharedPtr<FJsonObject>& GetSystemContext() const { return SystemContext; }
 
 	/** Checks the options and starts. Returns false and logs why when an option is wrong. */
 	bool Init(const FManalensConfig& InConfig);
@@ -476,6 +534,8 @@ private:
 	void SendTraits(const TSharedRef<FJsonObject>& Values);
 	void UpdateLink();
 	void UpdateSteamLink();
+	/** Sets ScreenContext and SystemContext from the details: trimmed, cut, and only the values the collector accepts. */
+	void SetDeviceDetails(const FManalensDeviceDetails& Details);
 	/** One call of ReadStoreAppId when a read is left and due. */
 	void UpdateStoreAppId();
 	void SendLink();
@@ -516,6 +576,9 @@ private:
 	/** context.app.store_app_id, or empty (the key is not sent). */
 	FString StoreAppId;
 	int32 StoreAppIdReadsLeft = 0;
+	/** context.screen and context.system (P-2893), or nullptr (the key is not sent). Set once in Init(). */
+	TSharedPtr<FJsonObject> ScreenContext;
+	TSharedPtr<FJsonObject> SystemContext;
 	double NextStoreAppIdAt = 0.0;
 	double SessionStartedAt = 0.0;
 	double LastActivityAt = 0.0;

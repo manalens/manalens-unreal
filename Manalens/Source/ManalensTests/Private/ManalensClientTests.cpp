@@ -82,6 +82,20 @@ namespace ManalensTests
 	};
 
 	/** A fake clock, sequential IDs, and a transport that answers with Status (or not at all when bHold). */
+	/** The device details of the request fixtures, the same in the Godot and Unity SDKs. */
+	FManalensDeviceDetails FixtureDevice()
+	{
+		FManalensDeviceDetails Out;
+		Out.ScreenWidth = 1920;
+		Out.ScreenHeight = 1080;
+		Out.OsVersion = TEXT("10.0.22631.1.256.64bit"); // FPlatformMisc::GetOSVersion() on Windows 11
+		Out.Gpu = TEXT("NVIDIA GeForce RTX 3060");
+		Out.Cpu = TEXT("AMD Ryzen 5 5600X 6-Core Processor");
+		Out.CpuCores = 12;
+		Out.MemoryBytes = 16ull * 1024 * 1024 * 1024 - 300ull * 1024 * 1024; // 15.7 GiB: rounds to 16
+		return Out;
+	}
+
 	struct FHarness
 	{
 		double Time = UnixOf(2027, 1, 15, 8, 0, 0);
@@ -95,6 +109,8 @@ namespace ManalensTests
 		TArray<TPair<int32, int32>> SendFailed;
 		/** What ReadEnvironment returns. Empty: no variable is set. */
 		TMap<FString, FString> Environment;
+		/** What ReadDeviceDetails returns: the fixed values of the request fixtures (sdks/SPEC.md, Device details). */
+		FManalensDeviceDetails Device = FixtureDevice();
 		FString Dir;
 
 		FHarness()
@@ -131,6 +147,8 @@ namespace ManalensTests
 			Client->MonotonicNow = [this]() { return Time; };
 			// No SteamDeck variable: the fixtures are written without it.
 			Client->ReadEnvironment = [this](const FString& Name) { const FString* Value = Environment.Find(Name); return Value ? *Value : FString(); };
+			// Fixed device details, so the fixtures do not depend on the test machine.
+			Client->ReadDeviceDetails = [this]() { return Device; };
 			Client->OnSendFailed = [this](int32 InStatus, int32 Dropped) { SendFailed.Emplace(InStatus, Dropped); };
 			Client->Transport = [this](const FString& Url, const TArray<TPair<FString, FString>>& Headers, const FString& Body, FManalensSendDone Done)
 			{
@@ -1683,6 +1701,102 @@ bool FManalensSteamDeckTest::RunTest(const FString& Parameters)
 }
 
 // ---------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensDeviceDetailsTest, "Manalens.Context.DeviceDetails", Flags)
+bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
+{
+	auto ContextOf = [](const TSharedPtr<FJsonObject>& Event) { return Event->GetObjectField(TEXT("context")); };
+	{
+		// The fixture values, on every event, after the other context keys, in the spec order.
+		FHarness H;
+		H.bHold = true;
+		TSharedRef<FManalensClient> Client = H.Start();
+		Client->Track(TEXT("level_start"));
+		const TArray<FString> Json = Client->GetQueuedEvents();
+		TestTrue(TEXT("events are queued"), Json.Num() > 1);
+		for (const FString& Event : Json)
+		{
+			TestTrue(TEXT("screen and system at the end of the context"), Event.Contains(TEXT("\"library_version\":\"") + FString(FManalensClient::LibraryVersion) + TEXT("\",\"screen\":{\"width\":1920,\"height\":1080},\"system\":{\"os_version\":\"10.0.22631\",\"gpu\":\"NVIDIA GeForce RTX 3060\",\"cpu\":\"AMD Ryzen 5 5600X 6-Core Processor\",\"cpu_cores\":12,\"memory_gb\":16}}")));
+		}
+	}
+	{
+		// Read once at Init(): a later change does not matter.
+		FHarness H;
+		H.bHold = true;
+		TSharedRef<FManalensClient> Client = H.Start();
+		H.Device.Gpu = TEXT("Other GPU");
+		H.Device.ScreenWidth = 800;
+		Client->Track(TEXT("level_start"));
+		const TSharedPtr<FJsonObject> Context = ContextOf(Queued(*Client).Last());
+		TestEqual(TEXT("read once: gpu"), Context->GetObjectField(TEXT("system"))->GetStringField(TEXT("gpu")), FString(TEXT("NVIDIA GeForce RTX 3060")));
+		TestEqual(TEXT("read once: width"), Context->GetObjectField(TEXT("screen"))->GetIntegerField(TEXT("width")), 1920);
+	}
+	{
+		// Nothing known (a dedicated server with no engine values): no screen, no system.
+		FHarness H;
+		H.bHold = true;
+		H.Device = FManalensDeviceDetails();
+		H.Device.Gpu = TEXT("   ");
+		TSharedRef<FManalensClient> Client = H.Start();
+		Client->Track(TEXT("level_start"));
+		for (const TSharedPtr<FJsonObject>& Event : Queued(*Client))
+		{
+			TestFalse(TEXT("no screen"), ContextOf(Event)->HasField(TEXT("screen")));
+			TestFalse(TEXT("no empty system object"), ContextOf(Event)->HasField(TEXT("system")));
+		}
+	}
+	{
+		// Unknown and out-of-range values are left out; strings are trimmed and cut.
+		FHarness H;
+		H.bHold = true;
+		H.Device.ScreenWidth = 1920;
+		H.Device.ScreenHeight = 0; // no height: no screen object
+		H.Device.OsVersion = TEXT("no version");
+		H.Device.Gpu = TEXT("  ") + FString::ChrN(200, TEXT('G')) + TEXT("  ");
+		H.Device.Cpu = TEXT("  Apple M2  ");
+		H.Device.CpuCores = 0;
+		H.Device.MemoryBytes = 0;
+		TSharedRef<FManalensClient> Client = H.Start();
+		const TSharedPtr<FJsonObject> Context = ContextOf(Queued(*Client).Last());
+		TestFalse(TEXT("no screen without a height"), Context->HasField(TEXT("screen")));
+		const TSharedPtr<FJsonObject> System = Context->GetObjectField(TEXT("system"));
+		TestFalse(TEXT("no os_version without a digit"), System->HasField(TEXT("os_version")));
+		TestEqual(TEXT("gpu cut to 128"), System->GetStringField(TEXT("gpu")), FString::ChrN(FManalensClient::GpuMaxLength, TEXT('G')));
+		TestEqual(TEXT("cpu trimmed"), System->GetStringField(TEXT("cpu")), FString(TEXT("Apple M2")));
+		TestFalse(TEXT("no cpu_cores of 0"), System->HasField(TEXT("cpu_cores")));
+		TestFalse(TEXT("no memory_gb of 0 bytes"), System->HasField(TEXT("memory_gb")));
+	}
+	{
+		// Limits of the numbers, and memory rounds to the nearest GB.
+		FHarness H;
+		H.bHold = true;
+		H.Device.ScreenWidth = FManalensClient::ScreenMaxPixels + 1;
+		H.Device.CpuCores = FManalensClient::CpuCoresMax + 1;
+		H.Device.MemoryBytes = 8ull * 1024 * 1024 * 1024 + 600ull * 1024 * 1024; // 8.6 GiB
+		TSharedRef<FManalensClient> Client = H.Start();
+		const TSharedPtr<FJsonObject> Context = ContextOf(Queued(*Client).Last());
+		TestFalse(TEXT("no screen over 100000 px"), Context->HasField(TEXT("screen")));
+		TestFalse(TEXT("no cpu_cores over 1024"), Context->GetObjectField(TEXT("system"))->HasField(TEXT("cpu_cores")));
+		TestEqual(TEXT("memory_gb rounds up"), Context->GetObjectField(TEXT("system"))->GetIntegerField(TEXT("memory_gb")), 9);
+	}
+	TestEqual(TEXT("Windows"), FManalensClient::OsVersionOf(TEXT("10.0.22631.1.256.64bit")), FString(TEXT("10.0.22631")));
+	TestEqual(TEXT("macOS"), FManalensClient::OsVersionOf(TEXT("14.5")), FString(TEXT("14.5")));
+	TestEqual(TEXT("macOS with a patch"), FManalensClient::OsVersionOf(TEXT("15.1.1")), FString(TEXT("15.1.1")));
+	TestEqual(TEXT("Linux: no name"), FManalensClient::OsVersionOf(TEXT("ubuntu22.04")), FString(TEXT("22.04")));
+	TestEqual(TEXT("SteamOS"), FManalensClient::OsVersionOf(TEXT("steamos3.6.19")), FString(TEXT("3.6.19")));
+	TestEqual(TEXT("a kernel version"), FManalensClient::OsVersionOf(TEXT("arch6.5.0-35-generic")), FString(TEXT("6.5.0")));
+	TestEqual(TEXT("a trailing dot"), FManalensClient::OsVersionOf(TEXT("10.")), FString(TEXT("10")));
+	TestEqual(TEXT("no digit"), FManalensClient::OsVersionOf(TEXT("arch")), FString());
+	TestEqual(TEXT("empty"), FManalensClient::OsVersionOf(FString()), FString());
+	{
+		// The engine reader runs here (headless, -nullrhi): no screen, and the values it gives fit.
+		const FManalensDeviceDetails Engine = FManalensClient::ReadEngineDeviceDetails();
+		AddInfo(FString::Printf(TEXT("engine: %dx%d, os %s, gpu %s, cpu %s, %d cores, %llu bytes"), Engine.ScreenWidth, Engine.ScreenHeight, *Engine.OsVersion, *Engine.Gpu, *Engine.Cpu, Engine.CpuCores, Engine.MemoryBytes));
+		TestTrue(TEXT("the engine gives the core count"), Engine.CpuCores >= 1);
+		TestTrue(TEXT("the engine gives the memory"), Engine.MemoryBytes > 0);
+	}
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensStoreAppIdTest, "Manalens.Context.StoreAppId", Flags)
 bool FManalensStoreAppIdTest::RunTest(const FString& Parameters)

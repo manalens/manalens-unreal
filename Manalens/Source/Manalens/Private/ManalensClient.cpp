@@ -3,6 +3,9 @@
 #include "ManalensClient.h"
 
 #include "CoreGlobals.h"
+#include "GenericPlatform/GenericApplication.h"
+#include "Framework/Application/SlateApplication.h"
+#include "HAL/PlatformMemory.h"
 
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -16,11 +19,13 @@
 #include "Internationalization/Internationalization.h"
 #include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
+#include "Misc/App.h"
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Internationalization/Regex.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
+#include "RHIGlobals.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -177,6 +182,7 @@ FManalensClient::FManalensClient()
 	Random = []() { return FMath::FRand() * 0.999999; };
 	MonotonicNow = []() { return FPlatformTime::Seconds(); };
 	ReadEnvironment = [](const FString& Name) { return FPlatformMisc::GetEnvironmentVariable(*Name); };
+	ReadDeviceDetails = []() { return FManalensClient::ReadEngineDeviceDetails(); };
 	Transport = [this](const FString& InUrl, const TArray<TPair<FString, FString>>& Headers, const FString& Body, FManalensSendDone Done)
 	{
 		DefaultTransport(InUrl, Headers, Body, MoveTemp(Done));
@@ -253,6 +259,8 @@ bool FManalensClient::Init(const FManalensConfig& InConfig)
 	// Steam sets SteamDeck=1 on a Steam Deck (SteamOS or Windows). The platform
 	// stays as it is (linux or windows); the device is a separate key.
 	Device = ReadEnvironment && ReadEnvironment(TEXT("SteamDeck")) == TEXT("1") ? FString(TEXT("steam_deck")) : FString();
+	// Device details (P-2893): read once, the same values on every event.
+	SetDeviceDetails(ReadDeviceDetails ? ReadDeviceDetails() : FManalensDeviceDetails());
 	// The store's app ID (P-2905): the option wins; else read it from the store API.
 	StoreAppId = Config.StoreAppId.TrimStartAndEnd();
 	if (!StoreAppId.IsEmpty() && !IsStoreAppId(StoreAppId))
@@ -1566,7 +1574,130 @@ TSharedRef<FJsonObject> FManalensClient::BuildContext() const
 	{
 		Context->SetField(TEXT("utc_offset"), Number(Config.UtcOffsetMinutes));
 	}
+	if (ScreenContext.IsValid())
+	{
+		Context->SetObjectField(TEXT("screen"), ScreenContext);
+	}
+	if (SystemContext.IsValid())
+	{
+		Context->SetObjectField(TEXT("system"), SystemContext);
+	}
 	return Context;
+}
+
+// Device details (P-2893) ------------------------------------------------------
+
+namespace
+{
+	/** Trimmed and cut to MaxLength characters (the collector refuses a longer value). */
+	FString DeviceText(const FString& Value, int32 MaxLength)
+	{
+		return Value.TrimStartAndEnd().Left(MaxLength).TrimEnd();
+	}
+}
+
+FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
+{
+	FManalensDeviceDetails Out;
+	// A dedicated server or a run that cannot render (-nullrhi) has no display.
+	// The platform application must exist first: on macOS the display list is
+	// empty before it starts.
+	if (!IsRunningDedicatedServer() && FApp::CanEverRender() && FSlateApplication::IsInitialized())
+	{
+		FDisplayMetrics Metrics;
+		Metrics.PrimaryDisplayWidth = 0;
+		Metrics.PrimaryDisplayHeight = 0;
+		FDisplayMetrics::RebuildDisplayMetrics(Metrics);
+		Out.ScreenWidth = Metrics.PrimaryDisplayWidth;
+		Out.ScreenHeight = Metrics.PrimaryDisplayHeight;
+	}
+	Out.OsVersion = FPlatformMisc::GetOSVersion();
+	// GRHIAdapterName is empty before the RHI starts and with NullRHI.
+	Out.Gpu = GRHIAdapterName.TrimStartAndEnd();
+	if (Out.Gpu.IsEmpty())
+	{
+		Out.Gpu = FPlatformMisc::GetPrimaryGPUBrand().TrimStartAndEnd();
+	}
+	if (Out.Gpu == TEXT("GenericGPUBrand"))
+	{
+		Out.Gpu.Reset(); // the engine has no value on this platform
+	}
+	Out.Cpu = FPlatformMisc::GetCPUBrand().TrimStartAndEnd();
+	if (Out.Cpu == TEXT("GenericCPUBrand"))
+	{
+		Out.Cpu.Reset();
+	}
+	Out.CpuCores = FPlatformMisc::NumberOfCoresIncludingHyperthreads();
+	Out.MemoryBytes = FPlatformMemory::GetConstants().TotalPhysical;
+	return Out;
+}
+
+FString FManalensClient::OsVersionOf(const FString& Value)
+{
+	int32 Start = 0;
+	while (Start < Value.Len() && !FChar::IsDigit(Value[Start]))
+	{
+		++Start;
+	}
+	FString Out;
+	int32 Numbers = 0;
+	for (int32 Index = Start; Index < Value.Len() && FChar::IsDigit(Value[Index]); )
+	{
+		int32 End = Index;
+		while (End < Value.Len() && FChar::IsDigit(Value[End]))
+		{
+			++End;
+		}
+		Out += (Numbers > 0 ? TEXT(".") : TEXT("")) + Value.Mid(Index, End - Index);
+		if (++Numbers == 3 || End + 1 >= Value.Len() || Value[End] != TEXT('.'))
+		{
+			break;
+		}
+		Index = End + 1;
+	}
+	return Out.Left(OsVersionMaxLength);
+}
+
+void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
+{
+	ScreenContext.Reset();
+	SystemContext.Reset();
+	// A value the engine does not give (0, empty) or out of range is left out.
+	if (Details.ScreenWidth >= 1 && Details.ScreenWidth <= ScreenMaxPixels && Details.ScreenHeight >= 1 && Details.ScreenHeight <= ScreenMaxPixels)
+	{
+		ScreenContext = MakeShared<FJsonObject>();
+		ScreenContext->SetField(TEXT("width"), Number(Details.ScreenWidth));
+		ScreenContext->SetField(TEXT("height"), Number(Details.ScreenHeight));
+	}
+	TSharedRef<FJsonObject> System = MakeShared<FJsonObject>();
+	const FString OsVersion = OsVersionOf(DeviceText(Details.OsVersion, OsVersionMaxLength * 2));
+	if (!OsVersion.IsEmpty())
+	{
+		System->SetStringField(TEXT("os_version"), OsVersion);
+	}
+	const FString Gpu = DeviceText(Details.Gpu, GpuMaxLength);
+	if (!Gpu.IsEmpty())
+	{
+		System->SetStringField(TEXT("gpu"), Gpu);
+	}
+	const FString Cpu = DeviceText(Details.Cpu, CpuMaxLength);
+	if (!Cpu.IsEmpty())
+	{
+		System->SetStringField(TEXT("cpu"), Cpu);
+	}
+	if (Details.CpuCores >= 1 && Details.CpuCores <= CpuCoresMax)
+	{
+		System->SetField(TEXT("cpu_cores"), Number(Details.CpuCores));
+	}
+	const int64 MemoryGb = FMath::RoundToInt64(static_cast<double>(Details.MemoryBytes) / (1024.0 * 1024.0 * 1024.0));
+	if (Details.MemoryBytes > 0 && MemoryGb <= MemoryGbMax)
+	{
+		System->SetField(TEXT("memory_gb"), Number(static_cast<double>(MemoryGb)));
+	}
+	if (System->Values.Num() > 0)
+	{
+		SystemContext = System;
+	}
 }
 
 bool FManalensClient::Enqueue(const FString& Type, const FString& InEvent, const TSharedPtr<FJsonObject>& Properties, double At, const TSharedPtr<FJsonObject>& Traits, const FString& InMessageId)
