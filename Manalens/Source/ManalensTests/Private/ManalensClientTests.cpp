@@ -1364,8 +1364,8 @@ bool FManalensIdentityTest::RunTest(const FString& Parameters)
 	TSharedRef<FManalensClient> Client = H.Start();
 	const FString Id = Client->GetAnonymousId();
 	const FString Stamp = FString::Printf(TEXT("%lld"), static_cast<long long>(H.Time));
-	TestEqual(TEXT("GetHandoffUrl adds mana_handoff"), Client->GetHandoffUrl(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mana_handoff=%s.%s"), *Id, *Stamp));
-	TestEqual(TEXT("GetHandoffUrl keeps the query and the fragment"), Client->GetHandoffUrl(TEXT("https://example.com/?a=1#top")), FString::Printf(TEXT("https://example.com/?a=1&mana_handoff=%s.%s#top"), *Id, *Stamp));
+	TestEqual(TEXT("GetHandoffUrl adds mn_handoff"), Client->GetHandoffUrl(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mn_handoff=%s.%s"), *Id, *Stamp));
+	TestEqual(TEXT("GetHandoffUrl keeps the query and the fragment"), Client->GetHandoffUrl(TEXT("https://example.com/?a=1#top")), FString::Printf(TEXT("https://example.com/?a=1&mn_handoff=%s.%s#top"), *Id, *Stamp));
 
 	Client->Identify(TEXT("player_42"), Object({ { TEXT("plan"), Str(TEXT("supporter")) } }));
 	TestEqual(TEXT("user ID"), Client->GetUserId(), FString(TEXT("player_42")));
