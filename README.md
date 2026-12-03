@@ -31,7 +31,7 @@ if (UManalensSubsystem* Manalens = GetGameInstance()->GetSubsystem<UManalensSubs
 
 Add `"Manalens"` to the dependencies in the `Build.cs` file of your game module.
 
-The other nodes are Identify, Traits, Link Steam Ticket, Set Consent, Flush, Track Error, Reset, and Get Handoff URL. **Get Handoff URL** makes a link to your website that keeps this player. The value holds the current time, so call it when the player clicks (the link works for 10 minutes). The full guide, with every setting, is in the [Unreal SDK docs](https://docs.manalens.dev/sdks/unreal).
+The other nodes are Identify, Traits, Link Steam Ticket, Set Consent, Flush, Track Error, Reset, and Get Cross Domain URL (see [Open your website from the game](#open-your-website-from-the-game)). The full guide, with every setting, is in the [Unreal SDK docs](https://docs.manalens.dev/sdks/unreal).
 
 ## Traits
 
@@ -85,6 +85,16 @@ ShippingSpecificMacEntitlements=(FilePath="/Game/Build/Mac/Resources/Unrestricte
 ```
 
 A Mac App Store build keeps the sandbox and needs `com.apple.security.network.client` to send events. See [macOS builds and the App Sandbox](https://docs.manalens.dev/sdks/unreal#macos-builds-and-the-app-sandbox).
+
+## Open your website from the game
+
+`GetCrossDomainUrl(Url)` adds `mana_aid=<anonymous ID>`. The web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. In Blueprint, use **Get Cross Domain URL**.
+
+```cpp
+FPlatformProcess::LaunchURL(*Manalens->GetCrossDomainUrl(TEXT("https://example.com/wiki")), nullptr, nullptr);
+```
+
+It keeps the query and the fragment, and replaces a `mana_aid` that is already in the URL. Before consent, after the player opts out, or without an anonymous ID, it returns the URL unchanged. After **Reset**, the URL has the new anonymous ID.
 
 ## No network
 
