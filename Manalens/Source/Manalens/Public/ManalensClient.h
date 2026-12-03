@@ -703,6 +703,8 @@ private:
 	/** Android install referrer: RequestInstallReferrer was called in this launch, and its answer is not here yet. */
 	bool bInstallReferrerAsked = false;
 	bool bInstallReferrerPending = false;
+	/** The install_referrer event is queued; its "sent" state is written after the queue is on disk. */
+	bool bInstallReferrerSentPending = false;
 	TArray<FString> RecentEvents;
 	bool bInBeforeSend = false;
 	TMap<FString, double> ErrorSeen;

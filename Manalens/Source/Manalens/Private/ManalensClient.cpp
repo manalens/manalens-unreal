@@ -1038,6 +1038,7 @@ void FManalensClient::SetConsent(bool bGranted)
 	SaveState();
 	Queue.Reset();
 	bQueueDirty = false;
+	bInstallReferrerSentPending = false; // The queued event is gone: ask Play again later.
 	bFlushRequested = false;
 	IFileManager::Get().Delete(*PathOf(QueueFileName), false, true, true);
 	if (Hang)
@@ -1197,11 +1198,18 @@ void FManalensClient::OnInstallReferrer(const FManalensInstallReferrer& Answer)
 		{
 			Properties->SetField(TEXT("install_begin_s"), Number(static_cast<double>(Answer.InstallBeginSeconds)));
 		}
-		Enqueue(TEXT("track"), InstallReferrerEvent, Properties);
-		SaveQueue(); // On disk before the state says it was sent.
+		// The state says "sent" only once the event is on disk: SaveQueue()
+		// writes it after a queue write works (Enqueue may save the queue
+		// itself), and a quit before that asks Play again at the next launch.
+		bInstallReferrerSentPending = true;
+		if (!Enqueue(TEXT("track"), InstallReferrerEvent, Properties))
+		{
+			bInstallReferrerSentPending = false;
+			return; // Not queued: ask Play again at the next launch.
+		}
 		bFlushRequested = true;
-		State->SetStringField(InstallReferrerStateKey, TEXT("sent"));
-		SaveState();
+		bQueueDirty = true;
+		SaveQueue();
 		if (Config.bDebug)
 		{
 			UE_LOG(LogManalens, Log, TEXT("Manalens: Google Play install referrer queued%s"), Referrer.IsEmpty() ? TEXT(" (no referrer string)") : TEXT(""));
@@ -3279,6 +3287,12 @@ void FManalensClient::SaveQueue()
 	if (WriteAtomically(PathOf(QueueFileName), Text))
 	{
 		bQueueDirty = false;
+		if (bInstallReferrerSentPending && State.IsValid())
+		{
+			bInstallReferrerSentPending = false;
+			State->SetStringField(InstallReferrerStateKey, TEXT("sent"));
+			SaveState();
+		}
 	}
 }
 
