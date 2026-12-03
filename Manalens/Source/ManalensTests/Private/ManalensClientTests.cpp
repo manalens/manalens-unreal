@@ -12,6 +12,7 @@
 #include "Async/Async.h"
 #include "ManalensClient.h"
 #include "ManalensSettings.h"
+#include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
@@ -82,17 +83,29 @@ namespace ManalensTests
 	};
 
 	/** A fake clock, sequential IDs, and a transport that answers with Status (or not at all when bHold). */
-	/** The device details of the request fixtures, the same in the Godot and Unity SDKs. */
+	/**
+	 * The device details of the request fixtures: the full fixed set of
+	 * sdks/SPEC.md "Device details" (Rules), the same in the Godot and Unity
+	 * SDKs, and the fixed Unreal engine version.
+	 */
 	FManalensDeviceDetails FixtureDevice()
 	{
 		FManalensDeviceDetails Out;
 		Out.ScreenWidth = 1920;
 		Out.ScreenHeight = 1080;
+		Out.Dpi = 96;
+		Out.RefreshRate = 144.0;
 		Out.OsPlatform = TEXT("windows");
-		Out.OsVersion = TEXT("10.0.22631.1.256.64bit"); // FPlatformMisc::GetOSVersion() on Windows 11: sent as "11"
+		Out.OsVersion = TEXT("10.0.22631.1.256.64bit"); // FPlatformMisc::GetOSVersion() on Windows 11: sent as "10.0.22631"
+		Out.Cpu = TEXT("AMD Ryzen 7 5800X 8-Core Processor   "); // GetCPUBrand() pads with spaces: trimmed
+		Out.CpuArch = TEXT("x64");
+		Out.CpuCores = 16;
+		Out.MemoryBytes = 32768ull * 1024 * 1024;
 		Out.Gpu = TEXT("NVIDIA GeForce RTX 3060");
-		Out.CpuCores = 12;
-		Out.MemoryBytes = 16ull * 1024 * 1024 * 1024 - 300ull * 1024 * 1024; // 15.7 GiB: rounds to 16
+		Out.GpuDriver = TEXT("560.94");
+		Out.VramBytes = 12288ull * 1024 * 1024;
+		Out.GraphicsApi = TEXT("d3d12");
+		Out.EngineVersion = TEXT("5.4.4");
 		return Out;
 	}
 
@@ -452,6 +465,8 @@ bool FManalensPayloadTest::RunTest(const FString& Parameters)
 			// Each SDK has its own version.
 			U->GetObjectField(TEXT("context"))->SetStringField(TEXT("library_version"), FManalensClient::LibraryVersion);
 			U->SetStringField(TEXT("version"), FManalensClient::LibraryVersion);
+			// Each engine has its own version (sdks/SPEC.md "Device details", Rules).
+			U->GetObjectField(TEXT("context"))->GetObjectField(TEXT("app"))->SetStringField(TEXT("engine_version"), TEXT("5.4.4"));
 			FString Source;
 			if (U->GetObjectField(TEXT("properties"))->TryGetStringField(TEXT("source"), Source) && Source == TEXT("auto"))
 			{
@@ -1716,7 +1731,11 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("events are queued"), Json.Num() > 1);
 		for (const FString& Event : Json)
 		{
-			TestTrue(TEXT("screen and system at the end of the context"), Event.Contains(TEXT("\"library_version\":\"") + FString(FManalensClient::LibraryVersion) + TEXT("\",\"screen\":{\"width\":1920,\"height\":1080},\"system\":{\"os_version\":\"11\",\"gpu\":\"NVIDIA GeForce RTX 3060\",\"cpu_cores\":12,\"memory_gb\":16}}")));
+			TestTrue(TEXT("engine_version after engine"), Event.Contains(TEXT("\"engine\":\"unreal\",\"engine_version\":\"5.4.4\",")));
+			TestTrue(TEXT("screen and system at the end of the context"), Event.Contains(TEXT("\"library_version\":\"") + FString(FManalensClient::LibraryVersion)
+				+ TEXT("\",\"screen\":{\"width\":1920,\"height\":1080,\"dpi\":96,\"refresh_rate\":144},")
+				+ TEXT("\"system\":{\"os_version\":\"10.0.22631\",\"cpu\":\"AMD Ryzen 7 5800X 8-Core Processor\",\"cpu_arch\":\"x64\",\"cpu_cores\":16,\"memory_mb\":32768,")
+				+ TEXT("\"gpu\":\"NVIDIA GeForce RTX 3060\",\"gpu_driver\":\"560.94\",\"vram_mb\":12288,\"graphics_api\":\"d3d12\"}}")));
 		}
 	}
 	{
@@ -1726,72 +1745,95 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		TSharedRef<FManalensClient> Client = H.Start();
 		H.Device.Gpu = TEXT("Other GPU");
 		H.Device.ScreenWidth = 800;
+		H.Device.EngineVersion = TEXT("5.5.0");
 		Client->Track(TEXT("level_start"));
 		const TSharedPtr<FJsonObject> Context = ContextOf(Queued(*Client).Last());
 		TestEqual(TEXT("read once: gpu"), Context->GetObjectField(TEXT("system"))->GetStringField(TEXT("gpu")), FString(TEXT("NVIDIA GeForce RTX 3060")));
 		TestEqual(TEXT("read once: width"), Context->GetObjectField(TEXT("screen"))->GetIntegerField(TEXT("width")), 1920);
+		TestEqual(TEXT("read once: engine_version"), Context->GetObjectField(TEXT("app"))->GetStringField(TEXT("engine_version")), FString(TEXT("5.4.4")));
 	}
 	{
-		// Nothing known (a dedicated server with no engine values): no screen, no system.
+		// Nothing known (a dedicated server with no engine values): no screen, no system, no engine_version.
 		FHarness H;
 		H.bHold = true;
 		H.Device = FManalensDeviceDetails();
 		H.Device.Gpu = TEXT("   ");
+		H.Device.Cpu = TEXT("\t\n");
 		TSharedRef<FManalensClient> Client = H.Start();
 		Client->Track(TEXT("level_start"));
 		for (const TSharedPtr<FJsonObject>& Event : Queued(*Client))
 		{
 			TestFalse(TEXT("no screen"), ContextOf(Event)->HasField(TEXT("screen")));
 			TestFalse(TEXT("no empty system object"), ContextOf(Event)->HasField(TEXT("system")));
+			TestFalse(TEXT("no engine_version"), ContextOf(Event)->GetObjectField(TEXT("app"))->HasField(TEXT("engine_version")));
 		}
 	}
 	{
-		// Unknown and out-of-range values are left out; strings are trimmed and cut.
+		// Unknown and out-of-range values are left out; text is cleaned, trimmed, and cut.
 		FHarness H;
 		H.bHold = true;
 		H.Device.ScreenWidth = 1920;
-		H.Device.ScreenHeight = 0; // no height: no screen object
+		H.Device.ScreenHeight = 0; // no height: no width and height, the rest of screen stays
+		H.Device.Dpi = FManalensClient::DpiMax + 1;
+		H.Device.RefreshRate = 0.0;
 		H.Device.OsVersion = TEXT("no version");
+		H.Device.Cpu = TEXT("  Intel(R)\tCore(TM) i7  ") + FString::ChrN(200, TEXT('C'));
+		H.Device.CpuArch = TEXT("riscv");
+		H.Device.CpuCores = FManalensClient::CpuCoresMax + 1;
+		H.Device.MemoryBytes = 1024 * 1024 - 1; // under 1 MB
 		H.Device.Gpu = TEXT("  ") + FString::ChrN(200, TEXT('G')) + TEXT("  ");
-		H.Device.CpuCores = 0;
-		H.Device.MemoryBytes = 0;
+		H.Device.GpuDriver = TEXT("UnknownUserDriverVersion");
+		H.Device.VramBytes = 0;
+		H.Device.GraphicsApi = TEXT("D3D12");
+		H.Device.DeviceModel = TEXT("  Pixel\x01 8  ");
+		H.Device.EngineVersion = TEXT("5.4.4/custom");
 		TSharedRef<FManalensClient> Client = H.Start();
 		const TSharedPtr<FJsonObject> Context = ContextOf(Queued(*Client).Last());
-		TestFalse(TEXT("no screen without a height"), Context->HasField(TEXT("screen")));
+		TestFalse(TEXT("no screen: no size, dpi over 10000, no refresh rate"), Context->HasField(TEXT("screen")));
 		const TSharedPtr<FJsonObject> System = Context->GetObjectField(TEXT("system"));
 		TestFalse(TEXT("no os_version without a digit"), System->HasField(TEXT("os_version")));
+		TestEqual(TEXT("cpu: a tab is a space, trimmed, cut to 128"), System->GetStringField(TEXT("cpu")), (TEXT("Intel(R) Core(TM) i7  ") + FString::ChrN(200, TEXT('C'))).Left(FManalensClient::CpuMaxLength));
+		TestFalse(TEXT("no cpu_arch outside the list"), System->HasField(TEXT("cpu_arch")));
+		TestFalse(TEXT("no cpu_cores over 1024"), System->HasField(TEXT("cpu_cores")));
+		TestFalse(TEXT("no memory_mb under 1 MB"), System->HasField(TEXT("memory_mb")));
 		TestEqual(TEXT("gpu cut to 128"), System->GetStringField(TEXT("gpu")), FString::ChrN(FManalensClient::GpuMaxLength, TEXT('G')));
-		TestFalse(TEXT("no cpu name"), System->HasField(TEXT("cpu")));
-		TestFalse(TEXT("no cpu_cores of 0"), System->HasField(TEXT("cpu_cores")));
-		TestFalse(TEXT("no memory_gb of 0 bytes"), System->HasField(TEXT("memory_gb")));
+		TestFalse(TEXT("no engine placeholder as gpu_driver"), System->HasField(TEXT("gpu_driver")));
+		TestFalse(TEXT("no vram_mb of 0"), System->HasField(TEXT("vram_mb")));
+		TestFalse(TEXT("no graphics_api outside the list (lower case only)"), System->HasField(TEXT("graphics_api")));
+		TestEqual(TEXT("device_model cleaned"), System->GetStringField(TEXT("device_model")), FString(TEXT("Pixel  8")));
+		TestFalse(TEXT("no engine_version with a /"), Context->GetObjectField(TEXT("app"))->HasField(TEXT("engine_version")));
+		TestFalse(TEXT("no memory_gb any more"), System->HasField(TEXT("memory_gb")));
 	}
 	{
-		// The screen limit; bands of processors and memory; the major OS version only.
+		// The limits and the exact values: no bands.
 		FHarness H;
 		H.bHold = true;
 		H.Device.ScreenWidth = FManalensClient::ScreenMaxPixels + 1;
+		H.Device.Dpi = 458;
+		H.Device.RefreshRate = 59.9400599;
 		H.Device.OsPlatform = TEXT("macos");
-		H.Device.OsVersion = TEXT("10.15.7");
-		H.Device.CpuCores = 2000;
-		H.Device.MemoryBytes = 23ull * 1024 * 1024 * 1024 + 600ull * 1024 * 1024; // 23.6 GiB: rounds to 24
+		H.Device.OsVersion = TEXT("14.5.0");
+		H.Device.CpuArch = TEXT("arm64");
+		H.Device.CpuCores = 13;
+		H.Device.MemoryBytes = 23ull * 1024 * 1024 * 1024 + 600ull * 1024 * 1024 + 1000; // 24152 MB and a little
+		H.Device.VramBytes = 2047ull * 1024 * 1024 + 1;
+		H.Device.GraphicsApi = TEXT("metal");
 		TSharedRef<FManalensClient> Client = H.Start();
 		const TSharedPtr<FJsonObject> Context = ContextOf(Queued(*Client).Last());
-		TestFalse(TEXT("no screen over 100000 px"), Context->HasField(TEXT("screen")));
+		const TSharedPtr<FJsonObject> Screen = Context->GetObjectField(TEXT("screen"));
+		TestFalse(TEXT("no size over 100000 px"), Screen->HasField(TEXT("width")) || Screen->HasField(TEXT("height")));
+		TestEqual(TEXT("dpi"), Screen->GetIntegerField(TEXT("dpi")), 458);
+		TestEqual(TEXT("refresh_rate with two decimals"), Screen->GetNumberField(TEXT("refresh_rate")), 59.94);
 		const TSharedPtr<FJsonObject> System = Context->GetObjectField(TEXT("system"));
-		TestEqual(TEXT("os_version is the major version"), System->GetStringField(TEXT("os_version")), FString(TEXT("10.15")));
-		TestEqual(TEXT("2000 cores: band 16"), System->GetIntegerField(TEXT("cpu_cores")), 16);
-		TestEqual(TEXT("23.6 GiB rounds to 24: band 24"), System->GetIntegerField(TEXT("memory_gb")), 24);
+		TestEqual(TEXT("os_version is the whole version"), System->GetStringField(TEXT("os_version")), FString(TEXT("14.5.0")));
+		TestEqual(TEXT("cpu_arch"), System->GetStringField(TEXT("cpu_arch")), FString(TEXT("arm64")));
+		TestEqual(TEXT("13 cores: exact"), System->GetIntegerField(TEXT("cpu_cores")), 13);
+		TestEqual(TEXT("memory_mb rounds down"), System->GetIntegerField(TEXT("memory_mb")), 24152);
+		TestEqual(TEXT("vram_mb rounds down"), System->GetIntegerField(TEXT("vram_mb")), 2047);
+		TestEqual(TEXT("graphics_api"), System->GetStringField(TEXT("graphics_api")), FString(TEXT("metal")));
 	}
 	{
-		// Memory under 0.5 GB rounds to 0 (unknown): left out.
-		FHarness H;
-		H.bHold = true;
-		H.Device.MemoryBytes = 400ull * 1024 * 1024;
-		TSharedRef<FManalensClient> Client = H.Start();
-		TestFalse(TEXT("no memory_gb of 0"), ContextOf(Queued(*Client).Last())->GetObjectField(TEXT("system"))->HasField(TEXT("memory_gb")));
-	}
-	{
-		// BeforeSend can read screen and system but cannot change them.
+		// BeforeSend can read screen, system, and app but cannot change them.
 		FHarness H;
 		H.bHold = true;
 		TSharedRef<FManalensClient> Client = H.Start();
@@ -1804,6 +1846,7 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 				++Seen;
 			}
 			Context->GetObjectField(TEXT("system"))->SetStringField(TEXT("gpu"), TEXT("changed"));
+			Context->GetObjectField(TEXT("system"))->SetField(TEXT("memory_mb"), MakeShared<FJsonValueNumber>(1));
 			Context->RemoveField(TEXT("screen"));
 			return Event;
 		};
@@ -1811,57 +1854,75 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		const TSharedPtr<FJsonObject> Context = ContextOf(Queued(*Client).Last());
 		TestEqual(TEXT("BeforeSend reads system"), Seen, 1);
 		TestEqual(TEXT("gpu is the original"), Context->GetObjectField(TEXT("system"))->GetStringField(TEXT("gpu")), FString(TEXT("NVIDIA GeForce RTX 3060")));
+		TestEqual(TEXT("memory_mb is the original"), Context->GetObjectField(TEXT("system"))->GetIntegerField(TEXT("memory_mb")), 32768);
 		TestTrue(TEXT("screen is the original"), Context->HasField(TEXT("screen")));
+		TestEqual(TEXT("engine_version is the original"), Context->GetObjectField(TEXT("app"))->GetStringField(TEXT("engine_version")), FString(TEXT("5.4.4")));
 	}
-	// The major OS version rules (sdks/SPEC.md "Device details").
+	// The OS version rules (sdks/SPEC.md "OS version rules").
 	struct FOsCase { const TCHAR* Platform; const TCHAR* Version; const TCHAR* Expected; };
 	const FOsCase OsCases[] = {
-		{TEXT("windows"), TEXT("10.0.19045"), TEXT("10")},
-		{TEXT("windows"), TEXT("10.0.22631"), TEXT("11")},
-		{TEXT("windows"), TEXT("10.0.22631.1.256.64bit"), TEXT("11")},
-		{TEXT("windows"), TEXT("10.0.21999"), TEXT("10")},
-		{TEXT("windows"), TEXT("10.0.22000"), TEXT("11")},
-		{TEXT("windows"), TEXT("10.0"), TEXT("10")},
-		{TEXT("windows"), TEXT("6.1.7601"), TEXT("6")},
-		{TEXT("windows"), TEXT(" 10.0.22631 "), TEXT("11")},
-		{TEXT("windows"), TEXT("123456.0.1"), TEXT("")},
-		{TEXT("macos"), TEXT("10.15.7"), TEXT("10.15")},
-		{TEXT("macos"), TEXT("14.5"), TEXT("14")},
-		{TEXT("macos"), TEXT("14.5.0"), TEXT("14")},
-		{TEXT("macos"), TEXT("10"), TEXT("10")},
-		{TEXT("macos"), TEXT("10.1234"), TEXT("")},
-		{TEXT("linux"), TEXT("6.5.0-41-generic"), TEXT("6.5")},
-		{TEXT("linux"), TEXT("6.1.52-valve16-1-neptune-61"), TEXT("6.1")},
-		{TEXT("linux"), TEXT("6"), TEXT("")},
+		{TEXT("windows"), TEXT("10.0.19045"), TEXT("10.0.19045")},
+		{TEXT("windows"), TEXT("10.0.22631"), TEXT("10.0.22631")},
+		{TEXT("windows"), TEXT("10.0.22631.1.256.64bit"), TEXT("10.0.22631")},
+		{TEXT("windows"), TEXT("10.0"), TEXT("10.0")},
+		{TEXT("windows"), TEXT("6.1.7601"), TEXT("6.1.7601")},
+		{TEXT("windows"), TEXT(" 10.0.22631 "), TEXT("10.0.22631")},
+		{TEXT("windows"), TEXT("1234567.0.1"), TEXT("")},
+		{TEXT("windows"), TEXT("10.0.1234567"), TEXT("")},
+		{TEXT("macos"), TEXT("10.15.7"), TEXT("10.15.7")},
+		{TEXT("macos"), TEXT("14.5.0"), TEXT("14.5.0")},
+		{TEXT("macos"), TEXT("14.5 (Build 23F79)"), TEXT("14.5")},
+		{TEXT("linux"), TEXT("6.5.0-41-generic"), TEXT("6.5.0")},
+		{TEXT("linux"), TEXT("6.1.52-valve16-1-neptune-61"), TEXT("6.1.52")},
+		{TEXT("linux"), TEXT("6"), TEXT("6")},
+		{TEXT("linux"), TEXT("1.2.3.4.5"), TEXT("")},
 		{TEXT("linux"), TEXT("ubuntu22.04"), TEXT("")},
-		{TEXT("other"), TEXT("14"), TEXT("14")},
-		{TEXT("other"), TEXT("17.5.1"), TEXT("17")},
+		{TEXT("android"), TEXT("14"), TEXT("14")},
+		{TEXT("ios"), TEXT("17.5.1"), TEXT("17.5.1")},
 		{TEXT("windows"), TEXT("10."), TEXT("10")},
 		{TEXT("windows"), TEXT("arch"), TEXT("")},
 		{TEXT("windows"), TEXT(""), TEXT("")},
 	};
 	for (const FOsCase& Case : OsCases)
 	{
-		TestEqual(FString::Printf(TEXT("os_version of %s %s"), Case.Platform, Case.Version), FManalensClient::MajorOsVersion(Case.Platform, Case.Version), FString(Case.Expected));
+		TestEqual(FString::Printf(TEXT("os_version of %s %s"), Case.Platform, Case.Version), FManalensClient::OsVersionOf(Case.Platform, Case.Version), FString(Case.Expected));
 	}
-	// The bands: the largest band that is not more than the value.
-	const int32 CoreCases[][2] = {{0, 0}, {-2, 0}, {1, 1}, {2, 1}, {3, 1}, {4, 4}, {5, 4}, {6, 6}, {7, 6}, {8, 8}, {11, 8}, {12, 12}, {13, 12}, {15, 12}, {16, 16}, {64, 16}};
-	for (const auto& Case : CoreCases)
+	// The graphics_api mapping of GDynamicRHI->GetName().
+	struct FApiCase { const TCHAR* Name; bool bEs; const TCHAR* Expected; };
+	const FApiCase ApiCases[] = {
+		{TEXT("D3D11"), false, TEXT("d3d11")},
+		{TEXT("D3D12"), false, TEXT("d3d12")},
+		{TEXT("Vulkan"), false, TEXT("vulkan")},
+		{TEXT("Vulkan"), true, TEXT("vulkan")},
+		{TEXT("Metal"), false, TEXT("metal")},
+		{TEXT("OpenGL"), false, TEXT("opengl")},
+		{TEXT("OpenGL"), true, TEXT("opengles")},
+		{TEXT("Null"), false, TEXT("")},
+		{TEXT(""), false, TEXT("")},
+		{TEXT("AGX"), false, TEXT("other")},
+	};
+	for (const FApiCase& Case : ApiCases)
 	{
-		TestEqual(FString::Printf(TEXT("cpu_cores band of %d"), Case[0]), FManalensClient::CpuCoresBand(Case[0]), Case[1]);
+		TestEqual(FString::Printf(TEXT("graphics_api of %s"), Case.Name), FManalensClient::GraphicsApiOf(Case.Name, Case.bEs), FString(Case.Expected));
 	}
-	struct FMemoryCase { double Gb; int32 Expected; };
-	const FMemoryCase MemoryCases[] = {{0.4, 0}, {0.0, 0}, {-1.0, 0}, {0.5, 1}, {3.0, 1}, {3.6, 4}, {4.0, 4}, {7.4, 4}, {8.0, 8}, {12.0, 12}, {15.6, 16}, {16.0, 16}, {23.0, 16}, {24.0, 24}, {32.0, 32}, {63.0, 32}, {64.0, 64}, {100.0, 64}, {1e12, 64}};
-	for (const FMemoryCase& Case : MemoryCases)
+	TestEqual(TEXT("device model without the make"), FManalensClient::DeviceModelOf(TEXT("Google|Pixel 8")), FString(TEXT("Pixel 8")));
+	TestEqual(TEXT("iOS device model"), FManalensClient::DeviceModelOf(TEXT("Apple|iPhone15,2")), FString(TEXT("iPhone15,2")));
+	TestEqual(TEXT("device model without a make"), FManalensClient::DeviceModelOf(TEXT(" Pixel 8 ")), FString(TEXT("Pixel 8")));
 	{
-		TestEqual(FString::Printf(TEXT("memory_gb band of %.1f GB"), Case.Gb), FManalensClient::MemoryGbBand(Case.Gb), Case.Expected);
-	}
-	{
-		// The engine reader runs here (headless, -nullrhi): no screen, and the values it gives fit.
+		// The engine reader runs here (headless, -nullrhi): no screen, no GPU, and the values it gives fit.
 		const FManalensDeviceDetails Engine = FManalensClient::ReadEngineDeviceDetails();
-		AddInfo(FString::Printf(TEXT("engine: %dx%d, os %s %s (sent as %s), gpu %s, %d cores, %llu bytes"), Engine.ScreenWidth, Engine.ScreenHeight, *Engine.OsPlatform, *Engine.OsVersion, *FManalensClient::MajorOsVersion(Engine.OsPlatform, Engine.OsVersion), *Engine.Gpu, Engine.CpuCores, Engine.MemoryBytes));
+		AddInfo(FString::Printf(TEXT("engine: %dx%d, dpi %d, %.2f Hz, os %s %s (sent as %s), cpu %s (%s), %d cores, %llu bytes, gpu %s %s, vram %llu, api %s, engine %s"),
+			Engine.ScreenWidth, Engine.ScreenHeight, Engine.Dpi, Engine.RefreshRate, *Engine.OsPlatform, *Engine.OsVersion, *FManalensClient::OsVersionOf(Engine.OsPlatform, Engine.OsVersion),
+			*Engine.Cpu, *Engine.CpuArch, Engine.CpuCores, Engine.MemoryBytes, *Engine.Gpu, *Engine.GpuDriver, Engine.VramBytes, *Engine.GraphicsApi, *Engine.EngineVersion));
 		TestTrue(TEXT("the engine gives the core count"), Engine.CpuCores >= 1);
 		TestTrue(TEXT("the engine gives the memory"), Engine.MemoryBytes > 0);
+		TestFalse(TEXT("the engine gives the CPU architecture"), Engine.CpuArch.IsEmpty());
+		TestTrue(TEXT("the engine version is major.minor.patch"), Engine.EngineVersion.StartsWith(TEXT("5.")));
+		TestFalse(TEXT("the engine OS version gives a match"), FManalensClient::OsVersionOf(Engine.OsPlatform, Engine.OsVersion).IsEmpty());
+		if (!FApp::CanEverRender())
+		{
+			TestTrue(TEXT("no GPU and no graphics_api without rendering"), Engine.Gpu.IsEmpty() && Engine.GraphicsApi.IsEmpty());
+		}
 	}
 	return true;
 }

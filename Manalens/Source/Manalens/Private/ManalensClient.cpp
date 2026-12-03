@@ -25,6 +25,10 @@
 #include "Misc/SecureHash.h"
 #include "Internationalization/Regex.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
+#include "DynamicRHI.h"
+#include "HAL/PlatformApplicationMisc.h"
+#include "Misc/EngineVersion.h"
+#include "RHI.h"
 #include "RHIGlobals.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -259,7 +263,7 @@ bool FManalensClient::Init(const FManalensConfig& InConfig)
 	// Steam sets SteamDeck=1 on a Steam Deck (SteamOS or Windows). The platform
 	// stays as it is (linux or windows); the device is a separate key.
 	Device = ReadEnvironment && ReadEnvironment(TEXT("SteamDeck")) == TEXT("1") ? FString(TEXT("steam_deck")) : FString();
-	// Device details (P-2893): read once, the same values on every event.
+	// Device details (P-2893, P-3030): read once, the same values on every event.
 	SetDeviceDetails(ReadDeviceDetails ? ReadDeviceDetails() : FManalensDeviceDetails());
 	// The store's app ID (P-2905): the option wins; else read it from the store API.
 	StoreAppId = Config.StoreAppId.TrimStartAndEnd();
@@ -1540,6 +1544,10 @@ TSharedRef<FJsonObject> FManalensClient::BuildContext() const
 	TSharedRef<FJsonObject> App = MakeShared<FJsonObject>();
 	App->SetStringField(TEXT("platform"), Config.Platform);
 	App->SetStringField(TEXT("engine"), TEXT("unreal"));
+	if (!EngineVersion.IsEmpty())
+	{
+		App->SetStringField(TEXT("engine_version"), EngineVersion);
+	}
 	if (!Config.AppVersion.IsEmpty())
 	{
 		App->SetStringField(TEXT("app_version"), Config.AppVersion);
@@ -1585,7 +1593,7 @@ TSharedRef<FJsonObject> FManalensClient::BuildContext() const
 	return Context;
 }
 
-// Device details (P-2893) ------------------------------------------------------
+// Device details (P-2893, P-3030) ----------------------------------------------
 
 namespace
 {
@@ -1602,6 +1610,29 @@ namespace
 		}
 		return Out.TrimStartAndEnd().Left(MaxLength).TrimEnd();
 	}
+
+	/** An engine placeholder for a value it does not know ("GenericCPUBrand", "Unknown..."). */
+	bool IsEnginePlaceholder(const FString& Value)
+	{
+		return Value.StartsWith(TEXT("Generic")) || Value.StartsWith(TEXT("Unknown"), ESearchCase::IgnoreCase);
+	}
+
+	/** sdks/SPEC.md "Device details": the values the collector accepts. */
+	const TCHAR* const DeviceCpuArchs[] = { TEXT("x64"), TEXT("x86"), TEXT("arm64"), TEXT("arm"), TEXT("other") };
+	const TCHAR* const DeviceGraphicsApis[] = { TEXT("d3d11"), TEXT("d3d12"), TEXT("vulkan"), TEXT("metal"), TEXT("opengl"), TEXT("opengles"), TEXT("webgl"), TEXT("webgl2"), TEXT("webgpu"), TEXT("other") };
+
+	template <SIZE_T N>
+	bool IsOneOf(const FString& Value, const TCHAR* const (&Values)[N])
+	{
+		for (const TCHAR* Each : Values)
+		{
+			if (Value.Equals(Each, ESearchCase::CaseSensitive))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 }
 
 FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
@@ -1610,7 +1641,8 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 	// A dedicated server or a run that cannot render (-nullrhi) has no display.
 	// The platform application must exist first: on macOS the display list is
 	// empty before it starts.
-	if (!IsRunningDedicatedServer() && FApp::CanEverRender() && FSlateApplication::IsInitialized())
+	const bool bDisplay = !IsRunningDedicatedServer() && FApp::CanEverRender() && FSlateApplication::IsInitialized();
+	if (bDisplay)
 	{
 		FDisplayMetrics Metrics;
 		Metrics.PrimaryDisplayWidth = 0;
@@ -1618,6 +1650,50 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 		FDisplayMetrics::RebuildDisplayMetrics(Metrics);
 		Out.ScreenWidth = Metrics.PrimaryDisplayWidth;
 		Out.ScreenHeight = Metrics.PrimaryDisplayHeight;
+		if (Out.ScreenWidth > 0 && Out.ScreenHeight > 0)
+		{
+			// The primary display starts at the origin of the desktop: its center is on it.
+			const float Scale = FPlatformApplicationMisc::GetDPIScaleFactorAtPoint(Out.ScreenWidth / 2.0f, Out.ScreenHeight / 2.0f);
+			if (Scale > 0.0f && FMath::IsFinite(Scale))
+			{
+				Out.Dpi = FMath::RoundToInt(Scale * 96.0f);
+			}
+		}
+	}
+	// The RHI values: only with a real RHI. GDynamicRHI is null on a dedicated
+	// server and before the RHI starts; NullRHI (-nullrhi) has no GPU.
+	const FString RhiName = GDynamicRHI ? FString(GDynamicRHI->GetName()) : FString();
+#if PLATFORM_ANDROID || PLATFORM_IOS
+	const bool bOpenGlEs = true;
+#else
+	const bool bOpenGlEs = false;
+#endif
+	Out.GraphicsApi = GraphicsApiOf(RhiName, bOpenGlEs);
+	if (!Out.GraphicsApi.IsEmpty())
+	{
+		Out.Gpu = GRHIAdapterName;
+		Out.GpuDriver = GRHIAdapterUserDriverVersion;
+		FTextureMemoryStats Stats;
+		RHIGetTextureMemoryStats(Stats);
+		if (Stats.DedicatedVideoMemory > 0)
+		{
+			Out.VramBytes = static_cast<uint64>(Stats.DedicatedVideoMemory);
+		}
+		if (bDisplay && Out.ScreenWidth > 0 && Out.ScreenHeight > 0)
+		{
+			// The highest refresh rate of the primary screen size.
+			FScreenResolutionArray Resolutions;
+			if (RHIGetAvailableResolutions(Resolutions, false))
+			{
+				for (const FScreenResolutionRHI& Resolution : Resolutions)
+				{
+					if (static_cast<int32>(Resolution.Width) == Out.ScreenWidth && static_cast<int32>(Resolution.Height) == Out.ScreenHeight)
+					{
+						Out.RefreshRate = FMath::Max(Out.RefreshRate, static_cast<double>(Resolution.RefreshRate));
+					}
+				}
+			}
+		}
 	}
 #if PLATFORM_LINUX
 	// On Linux GetOSVersion() is the distribution ("ubuntu22.04"). The rules
@@ -1632,29 +1708,41 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 	Out.OsPlatform = TEXT("windows");
 #elif PLATFORM_MAC
 	Out.OsPlatform = TEXT("macos");
+#elif PLATFORM_IOS
+	Out.OsPlatform = TEXT("ios");
+#elif PLATFORM_ANDROID
+	Out.OsPlatform = TEXT("android");
 #else
 	Out.OsPlatform = TEXT("other");
 #endif
 	Out.OsVersion = FPlatformMisc::GetOSVersion();
 #endif
-	// GRHIAdapterName is empty before the RHI starts and with NullRHI.
-	Out.Gpu = GRHIAdapterName.TrimStartAndEnd();
-	if (Out.Gpu.IsEmpty())
-	{
-		Out.Gpu = FPlatformMisc::GetPrimaryGPUBrand().TrimStartAndEnd();
-	}
-	if (Out.Gpu == TEXT("GenericGPUBrand"))
-	{
-		Out.Gpu.Reset(); // the engine has no value on this platform
-	}
+	Out.Cpu = FPlatformMisc::GetCPUBrand();
+#if PLATFORM_CPU_X86_FAMILY && PLATFORM_64BITS
+	Out.CpuArch = TEXT("x64");
+#elif PLATFORM_CPU_X86_FAMILY
+	Out.CpuArch = TEXT("x86");
+#elif PLATFORM_CPU_ARM_FAMILY && PLATFORM_64BITS
+	Out.CpuArch = TEXT("arm64");
+#elif PLATFORM_CPU_ARM_FAMILY
+	Out.CpuArch = TEXT("arm");
+#else
+	Out.CpuArch = TEXT("other");
+#endif
 	Out.CpuCores = FPlatformMisc::NumberOfCoresIncludingHyperthreads();
 	Out.MemoryBytes = FPlatformMemory::GetConstants().TotalPhysical;
+#if PLATFORM_ANDROID || PLATFORM_IOS
+	// Only on mobile: on desktop the engine gives the board or CPU name.
+	Out.DeviceModel = DeviceModelOf(FPlatformMisc::GetDeviceMakeAndModel());
+#endif
+	const FEngineVersion& Engine = FEngineVersion::Current();
+	Out.EngineVersion = FString::Printf(TEXT("%d.%d.%d"), static_cast<int32>(Engine.GetMajor()), static_cast<int32>(Engine.GetMinor()), static_cast<int32>(Engine.GetPatch()));
 	return Out;
 }
 
-FString FManalensClient::MajorOsVersion(const FString& Platform, const FString& Version)
+FString FManalensClient::OsVersionOf(const FString& Platform, const FString& Version)
 {
-	// The numbers at the start: "10.0.22631" of "10.0.22631.1.256.64bit".
+	// The dotted numbers at the start: "10.0.22631.1.256.64" of "10.0.22631.1.256.64bit".
 	const FString Text = Version.TrimStart();
 	TArray<FString> Parts;
 	int32 Index = 0;
@@ -1672,137 +1760,149 @@ FString FManalensClient::MajorOsVersion(const FString& Platform, const FString& 
 		}
 		Index = End + 1;
 	}
-	if (Parts.Num() == 0)
+	if (Platform == TEXT("windows") && Parts.Num() > 3)
+	{
+		Parts.SetNum(3); // major.minor.build
+	}
+	// The only form the collector accepts: ^[0-9]{1,6}(\.[0-9]{1,6}){0,3}$
+	if (Parts.Num() < 1 || Parts.Num() > 4)
 	{
 		return FString();
 	}
-	FString Major;
-	if (Platform == TEXT("windows"))
+	for (const FString& Part : Parts)
 	{
-		const bool bWindows11 = Parts.Num() >= 3 && Parts[2].Len() <= 9 && FCString::Atoi(*Parts[2]) >= 22000;
-		Major = bWindows11 ? FString(TEXT("11")) : Parts[0];
-	}
-	else if (Platform == TEXT("macos"))
-	{
-		Major = Parts[0] == TEXT("10") && Parts.Num() >= 2 ? Parts[0] + TEXT(".") + Parts[1] : Parts[0];
-	}
-	else if (Platform == TEXT("linux"))
-	{
-		if (Parts.Num() >= 2)
-		{
-			Major = Parts[0] + TEXT(".") + Parts[1];
-		}
-	}
-	else
-	{
-		Major = Parts[0];
-	}
-	// The only form the collector accepts: ^[0-9]{1,5}(\.[0-9]{1,3})?$
-	FString Whole;
-	FString Fraction;
-	if (!Major.Split(TEXT("."), &Whole, &Fraction))
-	{
-		Whole = Major;
-	}
-	else if (Fraction.IsEmpty() || Fraction.Len() > 3)
-	{
-		return FString();
-	}
-	if (Whole.IsEmpty() || Whole.Len() > 5)
-	{
-		return FString();
-	}
-	for (const TCHAR Char : Major)
-	{
-		if (Char != TEXT('.') && (Char < TEXT('0') || Char > TEXT('9')))
+		if (Part.Len() > 6)
 		{
 			return FString();
 		}
 	}
-	return Major;
+	return FString::Join(Parts, TEXT("."));
 }
 
-namespace
+FString FManalensClient::GraphicsApiOf(const FString& RhiName, bool bOpenGlEs)
 {
-	// sdks/SPEC.md "Device details": the largest band that is not more than the value.
-	const int32 DeviceCpuCoresBands[] = {1, 4, 6, 8, 12, 16};
-	const int32 DeviceMemoryGbBands[] = {1, 4, 8, 12, 16, 24, 32, 64};
-
-	template <SIZE_T N>
-	int32 DeviceBand(int64 Value, const int32 (&Bands)[N])
+	const FString Name = RhiName.TrimStartAndEnd();
+	if (Name.IsEmpty() || Name.StartsWith(TEXT("Null"), ESearchCase::IgnoreCase))
 	{
-		if (Value < 1)
-		{
-			return 0;
-		}
-		int32 Out = Bands[0];
-		for (const int32 Each : Bands)
-		{
-			if (Each <= Value)
-			{
-				Out = Each;
-			}
-		}
-		return Out;
+		return FString(); // no graphics: not sent
 	}
+	if (Name.Equals(TEXT("D3D11"), ESearchCase::IgnoreCase))
+	{
+		return TEXT("d3d11");
+	}
+	if (Name.Equals(TEXT("D3D12"), ESearchCase::IgnoreCase))
+	{
+		return TEXT("d3d12");
+	}
+	if (Name.Equals(TEXT("Vulkan"), ESearchCase::IgnoreCase))
+	{
+		return TEXT("vulkan");
+	}
+	if (Name.Equals(TEXT("Metal"), ESearchCase::IgnoreCase))
+	{
+		return TEXT("metal");
+	}
+	if (Name.Equals(TEXT("OpenGL"), ESearchCase::IgnoreCase))
+	{
+		return bOpenGlEs ? TEXT("opengles") : TEXT("opengl");
+	}
+	return TEXT("other");
 }
 
-int32 FManalensClient::CpuCoresBand(int32 Count)
+FString FManalensClient::DeviceModelOf(const FString& MakeAndModel)
 {
-	return DeviceBand(Count, DeviceCpuCoresBands);
-}
-
-int32 FManalensClient::MemoryGbBand(double Gb)
-{
-	if (!(Gb > 0.0))
+	int32 Bar = INDEX_NONE;
+	if (MakeAndModel.FindLastChar(TEXT('|'), Bar))
 	{
-		return 0; // 0, below 0, or NaN: unknown
+		return MakeAndModel.Mid(Bar + 1).TrimStartAndEnd();
 	}
-	const double Rounded = FMath::RoundHalfFromZero(Gb);
-	if (Rounded >= 64.0)
-	{
-		return 64;
-	}
-	return DeviceBand(static_cast<int64>(Rounded), DeviceMemoryGbBands);
+	return MakeAndModel.TrimStartAndEnd();
 }
 
 void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
 {
 	ScreenContext.Reset();
 	SystemContext.Reset();
-	// A value the engine does not give (0, empty) or out of range is left out.
-	// Only coarse values: the major OS version, and bands of processors and
-	// memory. Memory under 0.5 GB rounds to 0, which means unknown: left out too.
+	EngineVersion.Reset();
+	// The exact values (sdks/SPEC.md "Device details"). A value the engine does
+	// not give (0, empty) or out of range is left out; text is cleaned first.
+	TSharedRef<FJsonObject> Screen = MakeShared<FJsonObject>();
 	if (Details.ScreenWidth >= 1 && Details.ScreenWidth <= ScreenMaxPixels && Details.ScreenHeight >= 1 && Details.ScreenHeight <= ScreenMaxPixels)
 	{
-		ScreenContext = MakeShared<FJsonObject>();
-		ScreenContext->SetField(TEXT("width"), Number(Details.ScreenWidth));
-		ScreenContext->SetField(TEXT("height"), Number(Details.ScreenHeight));
+		Screen->SetField(TEXT("width"), Number(Details.ScreenWidth));
+		Screen->SetField(TEXT("height"), Number(Details.ScreenHeight));
+	}
+	if (Details.Dpi >= 1 && Details.Dpi <= DpiMax)
+	{
+		Screen->SetField(TEXT("dpi"), Number(Details.Dpi));
+	}
+	// At most two decimals (59.94).
+	const double RefreshRate = FMath::IsFinite(Details.RefreshRate) ? FMath::RoundToDouble(Details.RefreshRate * 100.0) / 100.0 : 0.0;
+	if (RefreshRate >= 1.0 && RefreshRate <= RefreshRateMax)
+	{
+		Screen->SetField(TEXT("refresh_rate"), Number(RefreshRate));
+	}
+	if (Screen->Values.Num() > 0)
+	{
+		ScreenContext = Screen;
 	}
 	TSharedRef<FJsonObject> System = MakeShared<FJsonObject>();
-	const FString OsVersion = MajorOsVersion(Details.OsPlatform, DeviceText(Details.OsVersion, 256));
+	const FString OsVersion = OsVersionOf(Details.OsPlatform, DeviceText(Details.OsVersion, 256));
 	if (!OsVersion.IsEmpty())
 	{
 		System->SetStringField(TEXT("os_version"), OsVersion);
 	}
+	const FString Cpu = DeviceText(Details.Cpu, CpuMaxLength);
+	if (!Cpu.IsEmpty() && !IsEnginePlaceholder(Cpu))
+	{
+		System->SetStringField(TEXT("cpu"), Cpu);
+	}
+	if (IsOneOf(Details.CpuArch, DeviceCpuArchs))
+	{
+		System->SetStringField(TEXT("cpu_arch"), Details.CpuArch);
+	}
+	if (Details.CpuCores >= 1 && Details.CpuCores <= CpuCoresMax)
+	{
+		System->SetField(TEXT("cpu_cores"), Number(Details.CpuCores));
+	}
+	const uint64 MemoryMb = Details.MemoryBytes / 1048576ull;
+	if (MemoryMb >= 1 && MemoryMb <= static_cast<uint64>(MemoryMbMax))
+	{
+		System->SetField(TEXT("memory_mb"), Number(static_cast<double>(MemoryMb)));
+	}
 	const FString Gpu = DeviceText(Details.Gpu, GpuMaxLength);
-	if (!Gpu.IsEmpty())
+	if (!Gpu.IsEmpty() && !IsEnginePlaceholder(Gpu))
 	{
 		System->SetStringField(TEXT("gpu"), Gpu);
 	}
-	const int32 Cores = CpuCoresBand(Details.CpuCores);
-	if (Cores > 0)
+	const FString GpuDriver = DeviceText(Details.GpuDriver, GpuDriverMaxLength);
+	if (!GpuDriver.IsEmpty() && !IsEnginePlaceholder(GpuDriver))
 	{
-		System->SetField(TEXT("cpu_cores"), Number(Cores));
+		System->SetStringField(TEXT("gpu_driver"), GpuDriver);
 	}
-	const int32 MemoryGb = MemoryGbBand(static_cast<double>(Details.MemoryBytes) / (1024.0 * 1024.0 * 1024.0));
-	if (MemoryGb > 0)
+	const uint64 VramMb = Details.VramBytes / 1048576ull;
+	if (VramMb >= 1 && VramMb <= static_cast<uint64>(VramMbMax))
 	{
-		System->SetField(TEXT("memory_gb"), Number(MemoryGb));
+		System->SetField(TEXT("vram_mb"), Number(static_cast<double>(VramMb)));
+	}
+	if (IsOneOf(Details.GraphicsApi, DeviceGraphicsApis))
+	{
+		System->SetStringField(TEXT("graphics_api"), Details.GraphicsApi);
+	}
+	const FString DeviceModel = DeviceText(Details.DeviceModel, DeviceModelMaxLength);
+	if (!DeviceModel.IsEmpty())
+	{
+		System->SetStringField(TEXT("device_model"), DeviceModel);
 	}
 	if (System->Values.Num() > 0)
 	{
 		SystemContext = System;
+	}
+	// Letters, digits, spaces, and . _ + - (packages/shared appLabel), at most 32.
+	const FString Engine = DeviceText(Details.EngineVersion, EngineVersionMaxLength);
+	if (IsLabel(Engine, EngineVersionMaxLength))
+	{
+		EngineVersion = Engine;
 	}
 }
 

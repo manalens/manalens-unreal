@@ -107,21 +107,30 @@ Every event has `context.app.store_app_id`, the Steam App ID of the running buil
 
 ## Device details
 
-The plugin reads coarse device details once at start and adds the same values to every event:
+The plugin reads the device details once at start and adds the same exact values to every event. Manalens shows them as filters and breakdowns (for example resolution, GPU, and memory band) and keeps the exact values for crash triage.
 
 | Key | Value | Engine source |
 | --- | --- | --- |
 | `context.screen.width`, `.height` | The primary screen (monitor) size in pixels | The primary display of `FDisplayMetrics::RebuildDisplayMetrics` |
-| `context.system.os_version` | The major OS version only: `11` or `10` on Windows (a build of 22000 or more is `11`), `14` on macOS (`10.15` for macOS 10), `6.5` on Linux (the first two numbers of the kernel), the first number on other platforms. Not the OS build | `FPlatformMisc::GetOSVersion()`; on Linux the kernel version of `FPlatformMisc::GetOSVersions()` |
-| `context.system.gpu` | The GPU model name, for example `NVIDIA GeForce RTX 3060` | `GRHIAdapterName`, else `FPlatformMisc::GetPrimaryGPUBrand()` |
-| `context.system.cpu_cores` | The band of logical processors: `1` (under 4), `4`, `6`, `8`, `12`, or `16` (16 or more) | `FPlatformMisc::NumberOfCoresIncludingHyperthreads()` |
-| `context.system.memory_gb` | The band of physical memory, rounded to the nearest GB: `1` (under 4 GB), `4`, `8`, `12`, `16`, `24`, `32`, or `64` (64 GB or more) | `FPlatformMemory::GetConstants().TotalPhysical` |
+| `context.screen.dpi` | The screen DPI, for example `96` | `FPlatformApplicationMisc::GetDPIScaleFactorAtPoint()` on the primary screen x 96 |
+| `context.screen.refresh_rate` | The refresh rate in Hz, at most two decimals | The highest refresh rate of the primary screen size in `RHIGetAvailableResolutions()` |
+| `context.system.os_version` | The numeric OS version: `10.0.22631` on Windows (major.minor.build), `14.5.0` on macOS, `6.5.0` on Linux (the kernel version without its suffix), `14` on Android, `17.5.1` on iOS | `FPlatformMisc::GetOSVersion()`; on Linux the kernel version of `FPlatformMisc::GetOSVersions()` |
+| `context.system.cpu` | The CPU model name, for example `AMD Ryzen 7 5800X 8-Core Processor` | `FPlatformMisc::GetCPUBrand()` |
+| `context.system.cpu_arch` | `x64`, `x86`, `arm64`, `arm`, or `other` | The `PLATFORM_CPU_X86_FAMILY`, `PLATFORM_CPU_ARM_FAMILY`, and `PLATFORM_64BITS` macros |
+| `context.system.cpu_cores` | The number of logical processors | `FPlatformMisc::NumberOfCoresIncludingHyperthreads()` |
+| `context.system.memory_mb` | Physical memory in MB (1 MB = 1048576 bytes) | `FPlatformMemory::GetConstants().TotalPhysical` |
+| `context.system.gpu` | The GPU model name, for example `NVIDIA GeForce RTX 3060` | `GRHIAdapterName` |
+| `context.system.gpu_driver` | The GPU driver version, for example `560.94` | `GRHIAdapterUserDriverVersion` |
+| `context.system.vram_mb` | Dedicated video memory in MB, when the RHI gives it | `DedicatedVideoMemory` of `RHIGetTextureMemoryStats()` |
+| `context.system.graphics_api` | `d3d11`, `d3d12`, `vulkan`, `metal`, `opengl`, `opengles` (OpenGL on Android), or `other` | `GDynamicRHI->GetName()` |
+| `context.system.device_model` | Android and iOS only: the device model, for example `Pixel 8` or `iPhone15,2` | `FPlatformMisc::GetDeviceMakeAndModel()` without the make |
+| `context.app.engine_version` | The engine version, `major.minor.patch`, for example `5.4.4` | `FEngineVersion::Current()` |
 
-- The plugin sends the largest band that is not more than the value. For example, 13 logical processors send `12`, and 23 GB of memory sends `16`.
-- A value that the engine does not give is not sent. Memory under 0.5 GB rounds to 0 and is not sent. A version that does not give a match is not sent. An empty object is not sent. A dedicated server, or a game that cannot render (`-nullrhi`), sends no `screen`.
-- In the GPU name, control characters become spaces. Then the name is trimmed and cut to 128 characters.
-- `BeforeSend` can read `screen` and `system`, but cannot change them: the plugin keeps the original values.
-- Privacy: the values are coarse on purpose, so they cannot help to fingerprint a player. No CPU name, no exact core count, no exact memory, no OS build, no serial numbers, no device IDs, no driver versions, and no MAC addresses. Manalens uses the values as dimensions (for example resolution, GPU, and memory band), not to identify a player.
+- A value that the engine does not give is not sent, and an empty object is not sent. A version that does not match the OS version rules is not sent.
+- A dedicated server, or a game that cannot render (`-nullrhi`), sends no `screen`, and no `gpu`, `gpu_driver`, `vram_mb`, or `graphics_api`.
+- In text values, control characters become spaces. Then the value is trimmed and cut: `cpu` and `gpu` to 128 characters, `gpu_driver` and `device_model` to 64, `engine_version` to 32.
+- `BeforeSend` can read `screen`, `system`, and `app`, but cannot change them: the plugin keeps the original values.
+- Privacy: the values are device facts only. No serial numbers, no hardware or device IDs, no advertising IDs, no IDFV or Android ID, and no MAC addresses. Manalens never joins the values into an ID. There is no setting to turn the details off.
 
 ## Crash stacks
 
