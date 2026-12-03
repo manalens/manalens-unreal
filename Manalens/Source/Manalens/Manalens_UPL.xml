@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+	Manalens: Google Play Install Referrer (P-3032, sdks/SPEC.md "Android install referrer").
+	Adds the installreferrer library and a small Java helper to GameActivity. The helper asks
+	Play once and calls nativeManalensInstallReferrer (ManalensAndroid.cpp) with the answer.
+	No advertising ID, no extra permission, no prompt. FManalensClient decides when to ask.
+-->
+<root xmlns:android="http://schemas.android.com/apk/res/android">
+	<init>
+		<log text="Manalens: adding the Play Install Referrer library"/>
+	</init>
+
+	<buildGradleAdditions>
+		<insert>
+dependencies {
+	implementation 'com.android.installreferrer:installreferrer:2.2'
+}
+		</insert>
+	</buildGradleAdditions>
+
+	<proguardAdditions>
+		<insert>
+-keep class com.android.installreferrer.** { *; }
+		</insert>
+	</proguardAdditions>
+
+	<gameActivityImportAdditions>
+		<insert>
+import com.android.installreferrer.api.InstallReferrerClient;
+import com.android.installreferrer.api.InstallReferrerStateListener;
+import com.android.installreferrer.api.ReferrerDetails;
+		</insert>
+	</gameActivityImportAdditions>
+
+	<gameActivityClassAdditions>
+		<insert>
+	// Manalens: Play Install Referrer (Manalens_UPL.xml).
+	public native void nativeManalensInstallReferrer(int responseCode, String referrer, long referrerClickSeconds, long installBeginSeconds);
+
+	private void manalensAnswerInstallReferrer(int responseCode, String referrer, long referrerClickSeconds, long installBeginSeconds)
+	{
+		try
+		{
+			nativeManalensInstallReferrer(responseCode, referrer, referrerClickSeconds, installBeginSeconds);
+		}
+		catch (Throwable e)
+		{
+			Log.debug("Manalens: install referrer answer failed: " + e.toString());
+		}
+	}
+
+	// Called from the game thread (ManalensAndroid.cpp): the client starts on the main thread.
+	public void AndroidThunkJava_ManalensRequestInstallReferrer()
+	{
+		try
+		{
+			runOnUiThread(new Runnable()
+			{
+				@Override
+				public void run()
+				{
+					manalensStartInstallReferrer();
+				}
+			});
+		}
+		catch (Throwable e)
+		{
+			manalensAnswerInstallReferrer(InstallReferrerClient.InstallReferrerResponse.SERVICE_UNAVAILABLE, null, 0, 0);
+		}
+	}
+
+	private void manalensStartInstallReferrer()
+	{
+		try
+		{
+			final InstallReferrerClient client = InstallReferrerClient.newBuilder(getApplicationContext()).build();
+			// The listener runs on the main thread: one answer per request.
+			final boolean[] answered = { false };
+			client.startConnection(new InstallReferrerStateListener()
+			{
+				@Override
+				public void onInstallReferrerSetupFinished(int responseCode)
+				{
+					if (answered[0])
+					{
+						return;
+					}
+					answered[0] = true;
+					int code = responseCode;
+					String referrer = null;
+					long clickSeconds = 0;
+					long installBeginSeconds = 0;
+					if (responseCode == InstallReferrerClient.InstallReferrerResponse.OK)
+					{
+						try
+						{
+							ReferrerDetails details = client.getInstallReferrer();
+							referrer = details.getInstallReferrer();
+							clickSeconds = details.getReferrerClickTimestampSeconds();
+							installBeginSeconds = details.getInstallBeginTimestampSeconds();
+						}
+						catch (Throwable e)
+						{
+							code = InstallReferrerClient.InstallReferrerResponse.SERVICE_UNAVAILABLE;
+						}
+					}
+					try
+					{
+						client.endConnection();
+					}
+					catch (Throwable e)
+					{
+					}
+					manalensAnswerInstallReferrer(code, referrer, clickSeconds, installBeginSeconds);
+				}
+
+				@Override
+				public void onInstallReferrerServiceDisconnected()
+				{
+					if (answered[0])
+					{
+						return;
+					}
+					answered[0] = true;
+					try
+					{
+						client.endConnection();
+					}
+					catch (Throwable e)
+					{
+					}
+					manalensAnswerInstallReferrer(InstallReferrerClient.InstallReferrerResponse.SERVICE_DISCONNECTED, null, 0, 0);
+				}
+			});
+		}
+		catch (Throwable e)
+		{
+			manalensAnswerInstallReferrer(InstallReferrerClient.InstallReferrerResponse.SERVICE_UNAVAILABLE, null, 0, 0);
+		}
+	}
+		</insert>
+	</gameActivityClassAdditions>
+</root>

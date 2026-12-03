@@ -1927,6 +1927,237 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensInstallReferrerTest, "Manalens.Android.InstallReferrer", Flags)
+bool FManalensInstallReferrerTest::RunTest(const FString& Parameters)
+{
+	// A fake Play: counts the requests and keeps the last Done, so the test answers when it wants.
+	struct FFakePlay
+	{
+		int32 Calls = 0;
+		TFunction<void(const FManalensInstallReferrer&)> Done;
+	};
+	auto Launch = [](FHarness& H, const FManalensConfig& Config, FFakePlay& Play)
+	{
+		TSharedRef<FManalensClient> Client = H.Start(Config);
+		Client->RequestInstallReferrer = [&Play](TFunction<void(const FManalensInstallReferrer&)> Done)
+		{
+			++Play.Calls;
+			Play.Done = MoveTemp(Done);
+		};
+		return Client;
+	};
+	auto Answer = [](int32 Code, const FString& Referrer = FString(), int64 Click = 0, int64 Begin = 0)
+	{
+		FManalensInstallReferrer Out;
+		Out.ResponseCode = Code;
+		Out.Referrer = Referrer;
+		Out.ReferrerClickSeconds = Click;
+		Out.InstallBeginSeconds = Begin;
+		return Out;
+	};
+	auto Referrers = [](const FManalensClient& Client)
+	{
+		TArray<TSharedPtr<FJsonObject>> Out;
+		for (const TSharedPtr<FJsonObject>& Event : Queued(Client))
+		{
+			if (NameOf(Event) == FManalensClient::InstallReferrerEvent)
+			{
+				Out.Add(Event);
+			}
+		}
+		return Out;
+	};
+	{
+		// OK: one track event with the referrer and the times that are not 0, then never again.
+		FHarness H;
+		H.bHold = true;
+		FManalensConfig Config = H.Config();
+		Config.Storefront = TEXT("play");
+		{
+			FFakePlay Play;
+			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
+			TestEqual(TEXT("not asked before Update()"), Play.Calls, 0);
+			Client->Update();
+			Client->Update();
+			TestEqual(TEXT("asked once per launch"), Play.Calls, 1);
+			TestEqual(TEXT("no event before the answer"), Referrers(*Client).Num(), 0);
+			Play.Done(Answer(FManalensInstallReferrer::Ok, TEXT("utm_source=google-play&utm_medium=organic"), 1700000000, 0));
+			const TArray<TSharedPtr<FJsonObject>> Events = Referrers(*Client);
+			if (TestEqual(TEXT("one install_referrer event"), Events.Num(), 1))
+			{
+				TestEqual(TEXT("a track event"), Events[0]->GetStringField(TEXT("type")), FString(TEXT("track")));
+				const TSharedPtr<FJsonObject> Properties = Events[0]->GetObjectField(TEXT("properties"));
+				TestEqual(TEXT("referrer"), Properties->GetStringField(TEXT("referrer")), FString(TEXT("utm_source=google-play&utm_medium=organic")));
+				TestEqual(TEXT("referrer_click_s"), Properties->GetNumberField(TEXT("referrer_click_s")), 1700000000.0);
+				TestFalse(TEXT("no install_begin_s of 0"), Properties->HasField(TEXT("install_begin_s")));
+				TestEqual(TEXT("only these properties"), Properties->Values.Num(), 2);
+			}
+			Play.Done(Answer(FManalensInstallReferrer::Ok, TEXT("utm_source=again"), 1, 1));
+			TestEqual(TEXT("a second answer is ignored"), Referrers(*Client).Num(), 1);
+		}
+		{
+			FFakePlay Play;
+			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
+			Client->Update();
+			TestEqual(TEXT("sent: not asked at the next launch"), Play.Calls, 0);
+		}
+	}
+	{
+		// Only on a build from Google Play: storefront play, or not set.
+		FHarness H;
+		H.bHold = true;
+		FManalensConfig Config = H.Config();
+		Config.Storefront = TEXT("steam");
+		FFakePlay Play;
+		TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
+		Client->Update();
+		TestEqual(TEXT("storefront steam: not asked"), Play.Calls, 0);
+		FHarness H2;
+		H2.bHold = true;
+		FManalensConfig Unset = H2.Config();
+		Unset.Storefront.Reset();
+		FFakePlay Play2;
+		TSharedRef<FManalensClient> Client2 = Launch(H2, Unset, Play2);
+		Client2->Update();
+		TestEqual(TEXT("storefront not set: asked"), Play2.Calls, 1);
+	}
+	{
+		// No platform hook (not Android): nothing happens.
+		FHarness H;
+		H.bHold = true;
+		FManalensConfig Config = H.Config();
+		Config.Storefront = TEXT("play");
+		TSharedRef<FManalensClient> Client = H.Start(Config);
+		Client->Update();
+		TestEqual(TEXT("no hook: no event"), Referrers(*Client).Num(), 0);
+	}
+	{
+		// Consent: not asked before it; asked after SetConsent(true).
+		FHarness H;
+		H.bHold = true;
+		FManalensConfig Config = H.Config();
+		Config.Storefront = TEXT("play");
+		Config.bConsentRequired = true;
+		FFakePlay Play;
+		TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
+		Client->Update();
+		TestEqual(TEXT("no consent: not asked"), Play.Calls, 0);
+		Client->SetConsent(true);
+		Client->Update();
+		TestEqual(TEXT("after consent: asked"), Play.Calls, 1);
+		// Consent withdrawn before the answer: no event, and not remembered.
+		Client->SetConsent(false);
+		Play.Done(Answer(FManalensInstallReferrer::Ok, TEXT("utm_source=google-play")));
+		Client->SetConsent(true);
+		TestEqual(TEXT("withdrawn: no event"), Referrers(*Client).Num(), 0);
+		FFakePlay Next;
+		TSharedRef<FManalensClient> Relaunch = Launch(H, Config, Next);
+		Relaunch->Update();
+		TestEqual(TEXT("withdrawn: asked again at the next launch"), Next.Calls, 1);
+	}
+	{
+		// SERVICE_UNAVAILABLE, SERVICE_DISCONNECTED, or no answer: asked again at the next launch.
+		for (const int32 Code : { FManalensInstallReferrer::ServiceUnavailable, FManalensInstallReferrer::ServiceDisconnected, FManalensInstallReferrer::NoAnswer, 4 })
+		{
+			FHarness H;
+			H.bHold = true;
+			FManalensConfig Config = H.Config();
+			Config.Storefront = TEXT("play");
+			FFakePlay Play;
+			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
+			Client->Update();
+			Play.Done(Answer(Code));
+			Client->Update();
+			TestEqual(FString::Printf(TEXT("code %d: not asked again in this launch"), Code), Play.Calls, 1);
+			TestEqual(FString::Printf(TEXT("code %d: no event"), Code), Referrers(*Client).Num(), 0);
+			FFakePlay Next;
+			TSharedRef<FManalensClient> Relaunch = Launch(H, Config, Next);
+			Relaunch->Update();
+			TestEqual(FString::Printf(TEXT("code %d: asked again at the next launch"), Code), Next.Calls, 1);
+		}
+		// Play never answers: asked again at the next launch.
+		FHarness H;
+		H.bHold = true;
+		FManalensConfig Config = H.Config();
+		Config.Storefront = TEXT("play");
+		{
+			FFakePlay Play;
+			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
+			Client->Update();
+		}
+		FFakePlay Next;
+		TSharedRef<FManalensClient> Relaunch = Launch(H, Config, Next);
+		Relaunch->Update();
+		TestEqual(TEXT("no answer: asked again at the next launch"), Next.Calls, 1);
+	}
+	{
+		// FEATURE_NOT_SUPPORTED and DEVELOPER_ERROR: remembered, never asked again.
+		for (const int32 Code : { FManalensInstallReferrer::FeatureNotSupported, FManalensInstallReferrer::DeveloperError })
+		{
+			FHarness H;
+			H.bHold = true;
+			FManalensConfig Config = H.Config();
+			Config.Storefront = TEXT("play");
+			FFakePlay Play;
+			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
+			Client->Update();
+			Play.Done(Answer(Code));
+			TestEqual(FString::Printf(TEXT("code %d: no event"), Code), Referrers(*Client).Num(), 0);
+			FFakePlay Next;
+			TSharedRef<FManalensClient> Relaunch = Launch(H, Config, Next);
+			Relaunch->Update();
+			TestEqual(FString::Printf(TEXT("code %d: never asked again"), Code), Next.Calls, 0);
+		}
+	}
+	{
+		// A long referrer is cut to 1024 characters; an empty one sends nothing but is remembered.
+		FHarness H;
+		H.bHold = true;
+		FManalensConfig Config = H.Config();
+		Config.Storefront = TEXT("play");
+		FFakePlay Play;
+		TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
+		Client->Update();
+		Play.Done(Answer(FManalensInstallReferrer::Ok, FString::ChrN(2000, TEXT('a')), 0, 1700000100));
+		const TArray<TSharedPtr<FJsonObject>> Events = Referrers(*Client);
+		if (TestEqual(TEXT("long referrer: one event"), Events.Num(), 1))
+		{
+			const TSharedPtr<FJsonObject> Properties = Events[0]->GetObjectField(TEXT("properties"));
+			TestEqual(TEXT("cut to 1024"), Properties->GetStringField(TEXT("referrer")).Len(), FManalensClient::MaxString);
+			TestFalse(TEXT("no referrer_click_s of 0"), Properties->HasField(TEXT("referrer_click_s")));
+			TestEqual(TEXT("install_begin_s"), Properties->GetNumberField(TEXT("install_begin_s")), 1700000100.0);
+		}
+		FHarness H2;
+		H2.bHold = true;
+		FFakePlay Play2;
+		FManalensConfig Config2 = H2.Config();
+		Config2.Storefront = TEXT("play");
+		TSharedRef<FManalensClient> Client2 = Launch(H2, Config2, Play2);
+		Client2->Update();
+		Play2.Done(Answer(FManalensInstallReferrer::Ok, TEXT("")));
+		TestEqual(TEXT("empty referrer: no event"), Referrers(*Client2).Num(), 0);
+		FFakePlay Next;
+		TSharedRef<FManalensClient> Relaunch = Launch(H2, Config2, Next);
+		Relaunch->Update();
+		TestEqual(TEXT("empty referrer: not asked again"), Next.Calls, 0);
+	}
+	{
+		// An answer after the client is gone does nothing.
+		FHarness H;
+		H.bHold = true;
+		FManalensConfig Config = H.Config();
+		Config.Storefront = TEXT("play");
+		FFakePlay Play;
+		{
+			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
+			Client->Update();
+		}
+		Play.Done(Answer(FManalensInstallReferrer::Ok, TEXT("utm_source=late")));
+		TestEqual(TEXT("late answer: asked once"), Play.Calls, 1);
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensStoreAppIdTest, "Manalens.Context.StoreAppId", Flags)
 bool FManalensStoreAppIdTest::RunTest(const FString& Parameters)
 {

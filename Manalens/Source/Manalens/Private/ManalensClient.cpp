@@ -1136,6 +1136,93 @@ void FManalensClient::Update()
 	UpdateSteamLink();
 	UpdateStoreAppId();
 	UpdateLink();
+	UpdateInstallReferrer();
+}
+
+// Android install referrer (P-3032) ---------------------------------------------
+
+void FManalensClient::UpdateInstallReferrer()
+{
+	// Once per launch, after consent (no request before it), on a build from
+	// Google Play (storefront play, or not set), until it was sent or Play
+	// said it never can be.
+	if (bInstallReferrerAsked || !RequestInstallReferrer || !bIdentityActive || !State.IsValid())
+	{
+		return;
+	}
+	if (!Config.Storefront.IsEmpty() && Config.Storefront != TEXT("play"))
+	{
+		return;
+	}
+	FString Done;
+	if (State->TryGetStringField(InstallReferrerStateKey, Done) && !Done.IsEmpty())
+	{
+		return;
+	}
+	bInstallReferrerAsked = true;
+	bInstallReferrerPending = true;
+	TWeakPtr<bool, ESPMode::ThreadSafe> WeakAlive = Alive;
+	RequestInstallReferrer([this, WeakAlive](const FManalensInstallReferrer& Answer)
+	{
+		const TSharedPtr<bool, ESPMode::ThreadSafe> Pinned = WeakAlive.Pin();
+		if (!Pinned.IsValid() || !*Pinned || !bInstallReferrerPending)
+		{
+			return;
+		}
+		bInstallReferrerPending = false;
+		OnInstallReferrer(Answer);
+	});
+}
+
+void FManalensClient::OnInstallReferrer(const FManalensInstallReferrer& Answer)
+{
+	if (!bIdentityActive || !State.IsValid())
+	{
+		return; // Consent was withdrawn while Play answered: ask again at the next launch.
+	}
+	if (Answer.ResponseCode == FManalensInstallReferrer::Ok)
+	{
+		// The referrer is 1 to 1024 characters; the times only when Play knows them.
+		const FString Referrer = Answer.Referrer.Left(MaxString);
+		if (!Referrer.TrimStartAndEnd().IsEmpty())
+		{
+			TSharedPtr<FJsonObject> Properties = MakeShared<FJsonObject>();
+			Properties->SetStringField(TEXT("referrer"), Referrer);
+			if (Answer.ReferrerClickSeconds > 0)
+			{
+				Properties->SetField(TEXT("referrer_click_s"), Number(static_cast<double>(Answer.ReferrerClickSeconds)));
+			}
+			if (Answer.InstallBeginSeconds > 0)
+			{
+				Properties->SetField(TEXT("install_begin_s"), Number(static_cast<double>(Answer.InstallBeginSeconds)));
+			}
+			Enqueue(TEXT("track"), InstallReferrerEvent, Properties);
+			SaveQueue(); // On disk before the state says it was sent.
+			bFlushRequested = true;
+		}
+		State->SetStringField(InstallReferrerStateKey, TEXT("sent"));
+		SaveState();
+		if (Config.bDebug)
+		{
+			UE_LOG(LogManalens, Log, TEXT("Manalens: Google Play install referrer %s"), Referrer.TrimStartAndEnd().IsEmpty() ? TEXT("is empty; not sent") : TEXT("queued"));
+		}
+		return;
+	}
+	if (Answer.ResponseCode == FManalensInstallReferrer::FeatureNotSupported || Answer.ResponseCode == FManalensInstallReferrer::DeveloperError)
+	{
+		State->SetStringField(InstallReferrerStateKey, TEXT("unavailable"));
+		SaveState();
+		if (Config.bDebug)
+		{
+			UE_LOG(LogManalens, Log, TEXT("Manalens: Google Play install referrer not available (code %d); not asked again"), Answer.ResponseCode);
+		}
+		return;
+	}
+	// SERVICE_UNAVAILABLE, SERVICE_DISCONNECTED, or no answer: the next launch asks again.
+	if (Config.bDebug)
+	{
+		UE_LOG(LogManalens, Log, TEXT("Manalens: Google Play install referrer: no answer (code %d); asking again at the next launch"), Answer.ResponseCode);
+	}
 }
 
 bool FManalensClient::IsStoreAppId(const FString& Value)

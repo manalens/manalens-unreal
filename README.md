@@ -132,6 +132,22 @@ The plugin reads the device details once at start and adds the same exact values
 - `BeforeSend` can read `screen`, `system`, and `app`, but cannot change them: the plugin keeps the original values.
 - Privacy: the values are device facts only. No serial numbers, no hardware or device IDs, no advertising IDs, no IDFV or Android ID, and no MAC addresses. Manalens never joins the values into an ID. There is no setting to turn the details off.
 
+## Android install referrer
+
+On Android, the plugin reads the Google Play Install Referrer once per install and sends one `install_referrer` event, so Manalens can show where Play installs came from:
+
+| Property | Value |
+| --- | --- |
+| `referrer` | The Play install referrer, 1 to 1024 characters, for example `utm_source=google-play&utm_medium=organic` |
+| `referrer_click_s` | `referrerClickTimestampSeconds`, when it is not 0 |
+| `install_begin_s` | `installBeginTimestampSeconds`, when it is not 0 |
+
+- The plugin asks Play once per launch on Android builds with **Storefront** `play` or no storefront. The answer comes later; the event goes out when it arrives.
+- After the event, or when Play answers `FEATURE_NOT_SUPPORTED` or `DEVELOPER_ERROR`, the plugin remembers it in its state file (`Saved/Manalens/manalens_state.json`) and never asks again. When Play is not available (`SERVICE_UNAVAILABLE`, `SERVICE_DISCONNECTED`, or no answer), it asks again at the next launch.
+- Consent works as for other events: with **Consent Required** and no consent yet, the plugin does not ask.
+- No advertising ID, no extra permission, and no prompt. Manalens reads `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, and `gclid` from the referrer.
+- The plugin's UPL file (`Manalens/Source/Manalens/Manalens_UPL.xml`) adds the `com.android.installreferrer:installreferrer:2.2` library and a small Java helper to `GameActivity`. On Android the module also depends on the engine module Launch (JNI). No setup is needed.
+
 ## Crash stacks
 
 After a crash, the next launch sends `game_crash`. On Windows, macOS, and Linux it also says where the game crashed. The plugin installs no crash handler: when the game crashes, the engine itself writes a crash folder with `CrashContext.runtime-xml`. At the next launch, the plugin reads the call stack and the error message from that file and adds `stack`, `error_type` (for example `EXCEPTION_ACCESS_VIOLATION` or `SIGSEGV`), `message`, `fingerprint`, `crash_source` (`unreal_crash_folder`), and `symbolicated` to `game_crash`.
@@ -188,7 +204,7 @@ Manalens->SetBeforeSend([](TSharedPtr<FJsonObject> Event) -> TSharedPtr<FJsonObj
 | Path | What it is |
 | --- | --- |
 | `Manalens/` | The plugin. This is the only folder your game needs. |
-| `Manalens/Source/Manalens/` | The runtime module: the client, the subsystem, and the settings. |
+| `Manalens/Source/Manalens/` | The runtime module: the client, the subsystem, the settings, and the Android glue (`Manalens_UPL.xml`, `ManalensAndroid.cpp`). |
 | `Manalens/Source/ManalensTests/` | Automation tests (an editor module). |
 | `HostProject/` | A small project that runs the automation tests. |
 | `Tests/run-tests.sh` | Builds the plugin with `RunUAT BuildPlugin` and runs the tests headless. |
