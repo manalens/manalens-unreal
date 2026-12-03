@@ -1,3 +1,4 @@
+using System.IO;
 using UnrealBuildTool;
 
 public class Manalens : ModuleRules
@@ -28,5 +29,13 @@ public class Manalens : ModuleRules
 			// Steam Online Subsystem is used at run time when the game enables it.
 			"OnlineSubsystem",
 		});
+
+		if (Target.Platform == UnrealTargetPlatform.Android)
+		{
+			// Android install referrer (P-3032): the JNI glue (Launch) and the UPL file
+			// that adds com.android.installreferrer:installreferrer:2.2 and a Java helper.
+			PrivateDependencyModuleNames.Add("Launch");
+			AdditionalPropertiesForReceipt.Add("AndroidPlugin", Path.Combine(ModuleDirectory, "Manalens_UPL.xml"));
+		}
 	}
 }

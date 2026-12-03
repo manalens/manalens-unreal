@@ -12,30 +12,46 @@
 MANALENS_API DECLARE_LOG_CATEGORY_EXTERN(LogManalens, Log, All);
 
 /**
- * Device details (P-2893), as the engine gives them. FManalensClient::Init()
- * reads them once with ReadDeviceDetails and sends coarse values on every
- * event as context.screen and context.system: the major OS version only, the
- * GPU model name, and bands of processors and memory (see
- * FManalensClient::MajorOsVersion, CpuCoresBand, MemoryGbBand). So the values
- * cannot help to fingerprint a player: no CPU name, no exact core count, no
- * exact memory, no OS build, no serial numbers, no device IDs, no driver
- * versions. A value of 0 or an empty string is not known and is not sent.
+ * Device details (P-2893, exact since P-3030), as the engine gives them.
+ * FManalensClient::Init() reads them once with ReadDeviceDetails and sends the
+ * same values on every event as context.screen, context.system, and
+ * context.app.engine_version (sdks/SPEC.md "Device details"). Device facts
+ * only: no serial numbers, no hardware or advertising IDs, no MAC addresses.
+ * A value of 0 or an empty string is not known and is not sent.
  */
 struct MANALENS_API FManalensDeviceDetails
 {
 	/** The primary screen (monitor) size in pixels. 0: no display (a dedicated server or a headless run). */
 	int32 ScreenWidth = 0;
 	int32 ScreenHeight = 0;
-	/** The OS family for the OS version rules: "windows", "macos", "linux", or another name (the first number of the version). */
+	/** The screen DPI: FPlatformApplicationMisc::GetDPIScaleFactorAtPoint() on the primary screen x 96. */
+	int32 Dpi = 0;
+	/** The refresh rate in Hz of the primary screen size (RHIGetAvailableResolutions). Sent with at most two decimals. */
+	double RefreshRate = 0.0;
+	/** The OS family for the OS version rules: "windows", "macos", "linux", or another name. */
 	FString OsPlatform;
-	/** FPlatformMisc::GetOSVersion() (on Linux the kernel version). Init() sends only the major version (see FManalensClient::MajorOsVersion). */
+	/** FPlatformMisc::GetOSVersion() (on Linux the kernel version). Init() sends the numeric version (see FManalensClient::OsVersionOf). */
 	FString OsVersion;
-	/** The GPU model name: GRHIAdapterName, else FPlatformMisc::GetPrimaryGPUBrand(). */
-	FString Gpu;
-	/** Logical processors: FPlatformMisc::NumberOfCoresIncludingHyperthreads(). Init() sends the band (see FManalensClient::CpuCoresBand). */
+	/** The CPU model name: FPlatformMisc::GetCPUBrand(). */
+	FString Cpu;
+	/** x64, x86, arm64, arm, or other (the PLATFORM_CPU_* macros). Another value is not sent. */
+	FString CpuArch;
+	/** Logical processors: FPlatformMisc::NumberOfCoresIncludingHyperthreads(). */
 	int32 CpuCores = 0;
-	/** Physical memory in bytes: FPlatformMemory::GetConstants().TotalPhysical. Init() sends the band of the rounded GB (see FManalensClient::MemoryGbBand). */
+	/** Physical memory in bytes: FPlatformMemory::GetConstants().TotalPhysical. Sent as memory_mb (1 MB = 1048576 bytes). */
 	uint64 MemoryBytes = 0;
+	/** The GPU model name: GRHIAdapterName. Empty without graphics (NullRHI, a dedicated server). */
+	FString Gpu;
+	/** The GPU driver version: GRHIAdapterUserDriverVersion. */
+	FString GpuDriver;
+	/** Dedicated video memory in bytes, when the RHI gives it (RHIGetTextureMemoryStats). Sent as vram_mb. */
+	uint64 VramBytes = 0;
+	/** d3d11, d3d12, vulkan, metal, opengl, opengles, or other (see FManalensClient::GraphicsApiOf). Another value is not sent. */
+	FString GraphicsApi;
+	/** The device model on Android and iOS (FPlatformMisc::GetDeviceMakeAndModel() without the make). Empty on desktop. */
+	FString DeviceModel;
+	/** context.app.engine_version: FEngineVersion::Current() as major.minor.patch, for example 5.4.4. */
+	FString EngineVersion;
 };
 
 /** Options of the client. UManalensSubsystem fills them from the project settings. */
@@ -127,6 +143,32 @@ struct FManalensHttpResult
 	FString Body;
 };
 
+/**
+ * The answer of the Google Play Install Referrer API (P-3032, sdks/SPEC.md
+ * "Android install referrer"). The Android glue (Manalens_UPL.xml and
+ * ManalensAndroid.cpp) fills it from InstallReferrerClient; tests fake it.
+ */
+struct MANALENS_API FManalensInstallReferrer
+{
+	/** InstallReferrerClient.InstallReferrerResponse codes. */
+	static constexpr int32 Ok = 0;
+	static constexpr int32 ServiceUnavailable = 1;
+	static constexpr int32 FeatureNotSupported = 2;
+	static constexpr int32 DeveloperError = 3;
+	static constexpr int32 ServiceDisconnected = -1;
+	/** Not a Play code: the glue could not ask (no Java method, an exception). Tried again at the next launch. */
+	static constexpr int32 NoAnswer = -100;
+
+	/** Ok: the values are set. FeatureNotSupported, DeveloperError: never asked again. Another code: asked again at the next launch. */
+	int32 ResponseCode = NoAnswer;
+	/** ReferrerDetails.getInstallReferrer(), for example utm_source=google-play&utm_medium=organic. */
+	FString Referrer;
+	/** ReferrerDetails.getReferrerClickTimestampSeconds(); 0: not known. */
+	int64 ReferrerClickSeconds = 0;
+	/** ReferrerDetails.getInstallBeginTimestampSeconds(); 0: not known. */
+	int64 InstallBeginSeconds = 0;
+};
+
 using FManalensSendDone = TFunction<void(const FManalensHttpResult&)>;
 using FManalensTransport = TFunction<void(const FString& Url, const TArray<TPair<FString, FString>>& Headers, const FString& Body, FManalensSendDone Done)>;
 
@@ -157,7 +199,7 @@ class MANALENS_API FManalensClient
 {
 public:
 	static constexpr const TCHAR* LibraryName = TEXT("Manalens Unreal SDK");
-	static constexpr const TCHAR* LibraryVersion = TEXT("0.12.0");
+	static constexpr const TCHAR* LibraryVersion = TEXT("0.13.0");
 	/** The source of an error: a Track Error call, or an automatic capture. */
 	static constexpr const TCHAR* SourceManual = TEXT("manual");
 	static constexpr const TCHAR* SourceAuto = TEXT("auto");
@@ -177,6 +219,9 @@ public:
 	static constexpr int32 ErrorWindowMax = 20;
 	static constexpr const TCHAR* CrossDomainParam = TEXT("mn_aid");
 	static constexpr const TCHAR* StateFileName = TEXT("manalens_state.json");
+	/** Android install referrer (P-3032): the event, and its key in the state file ("sent" or "unavailable": never asked again). */
+	static constexpr const TCHAR* InstallReferrerEvent = TEXT("install_referrer");
+	static constexpr const TCHAR* InstallReferrerStateKey = TEXT("install_referrer");
 	static constexpr const TCHAR* QueueFileName = TEXT("manalens_queue.txt");
 	static constexpr const TCHAR* OptOutFileName = TEXT("manalens_optout");
 	/**
@@ -195,9 +240,18 @@ public:
 	/** bSteamLink: tries to get a ticket (Steam may start after the plugin), one every SteamLinkRetrySeconds. */
 	static constexpr int32 SteamLinkTries = 6;
 	static constexpr double SteamLinkRetrySeconds = 10.0;
-	/** Device details (P-2893): the longest GPU name and the largest screen size the collector accepts. */
+	/** Device details (P-3030): the limits of the collector (sdks/SPEC.md "Device details"). */
 	static constexpr int32 GpuMaxLength = 128;
+	static constexpr int32 CpuMaxLength = 128;
+	static constexpr int32 GpuDriverMaxLength = 64;
+	static constexpr int32 DeviceModelMaxLength = 64;
+	static constexpr int32 EngineVersionMaxLength = 32;
 	static constexpr int32 ScreenMaxPixels = 100000;
+	static constexpr int32 DpiMax = 10000;
+	static constexpr double RefreshRateMax = 1000.0;
+	static constexpr int32 CpuCoresMax = 1024;
+	static constexpr int64 MemoryMbMax = 16777216;
+	static constexpr int64 VramMbMax = 1048576;
 	/** Protected traits (P-2814): only a server with the secret key may set them. Traits() does not send them. */
 	static const TArray<FString>& ProtectedTraits();
 	/**
@@ -247,6 +301,16 @@ public:
 	 */
 	TFunction<void(TFunction<void(const FString& /*TicketHex*/)> /*Done*/)> RequestSteamTicket;
 	/**
+	 * Android install referrer (P-3032): asks Google Play for the install
+	 * referrer and calls Done once, on the game thread, with the answer (or
+	 * never, when Play does not answer). Update() calls it once per launch,
+	 * after consent, until the state file says it was sent or Play does not
+	 * support it, and only when the storefront is play or not set.
+	 * UManalensSubsystem sets it on Android (Manalens_UPL.xml). Empty
+	 * function (other platforms): nothing happens.
+	 */
+	TFunction<void(TFunction<void(const FManalensInstallReferrer& /*Answer*/)> /*Done*/)> RequestInstallReferrer;
+	/**
 	 * Gets a copy of each event before it is queued: track events (also error and the
 	 * automatic events such as session_start), identify, and traits. Fields: type, event,
 	 * properties, traits, user_id, message_id, anonymous_id, session_id, context, ...
@@ -280,36 +344,45 @@ public:
 	 */
 	TFunction<FString(const FString& /*Name*/)> ReadEnvironment;
 	/**
-	 * Reads the device details (P-2893). Init() calls it once; every event then
-	 * has the same context.screen and context.system. The default reads the
-	 * engine (FManalensClient::ReadEngineDeviceDetails). Tests replace it.
-	 * Empty function: no device details.
+	 * Reads the device details (P-2893, P-3030). Init() calls it once; every
+	 * event then has the same context.screen, context.system, and
+	 * context.app.engine_version. The default reads the engine
+	 * (FManalensClient::ReadEngineDeviceDetails). Tests replace it. Empty
+	 * function: no device details.
 	 */
 	TFunction<FManalensDeviceDetails()> ReadDeviceDetails;
 	/**
-	 * The device details from the engine: the primary display of
-	 * FDisplayMetrics (none on a dedicated server or when the game cannot
-	 * render), FPlatformMisc::GetOSVersion(), GRHIAdapterName (else
-	 * FPlatformMisc::GetPrimaryGPUBrand()),
-	 * FPlatformMisc::NumberOfCoresIncludingHyperthreads(), and
-	 * FPlatformMemory::GetConstants().TotalPhysical. Call it on the game thread.
+	 * The device details from the engine. Call it on the game thread after the
+	 * RHI started (UManalensSubsystem starts with the game instance, after it).
+	 * The screen: the primary display of FDisplayMetrics, the DPI scale there,
+	 * and the refresh rate (none on a dedicated server or when the game cannot
+	 * render). The system: FPlatformMisc::GetOSVersion() (on Linux the kernel
+	 * version), GetCPUBrand(), the PLATFORM_CPU_* macros,
+	 * NumberOfCoresIncludingHyperthreads(), FPlatformMemory TotalPhysical, and,
+	 * only with a real RHI (not NullRHI), GRHIAdapterName,
+	 * GRHIAdapterUserDriverVersion, the dedicated video memory, and
+	 * GDynamicRHI->GetName(). On Android and iOS also the device model.
 	 */
 	static FManalensDeviceDetails ReadEngineDeviceDetails();
 	/**
-	 * The major OS version (sdks/SPEC.md "Device details"), or empty when the
-	 * version does not give a match. The version is the numbers at its start
-	 * (after spaces). Platform "windows": a build (the third number,
-	 * "10.0.22631.1.256.64bit") of 22000 or more is "11", else the first
-	 * number. "macos": the first number, or the first two when the first is 10
-	 * ("10.15"). "linux": the first two numbers of the kernel
-	 * ("6.5.0-41-generic" is "6.5"). Another platform: the first number. The
-	 * result must match ^[0-9]{1,5}(\.[0-9]{1,3})?$, else it is empty.
+	 * The numeric OS version (sdks/SPEC.md "OS version rules"), or empty when
+	 * it does not give a match. The version is the dotted numbers at its start
+	 * (after spaces), without the text after them. Platform "windows": the
+	 * first three numbers, major.minor.build ("10.0.22631.1.256.64bit" is
+	 * "10.0.22631"). Another platform: all of them ("6.5.0-41-generic" is
+	 * "6.5.0"). The result must match ^[0-9]{1,6}(\.[0-9]{1,6}){0,3}$, else it
+	 * is empty.
 	 */
-	static FString MajorOsVersion(const FString& Platform, const FString& Version);
-	/** The band of logical processors: the largest of 1, 4, 6, 8, 12, 16 that is not more than Count. 0: unknown. */
-	static int32 CpuCoresBand(int32 Count);
-	/** The band of memory: Gb rounded to the nearest GB, then the largest of 1, 4, 8, 12, 16, 24, 32, 64 that is not more than it. 0: unknown (also when it rounds to 0). */
-	static int32 MemoryGbBand(double Gb);
+	static FString OsVersionOf(const FString& Platform, const FString& Version);
+	/**
+	 * context.system.graphics_api of an RHI name (GDynamicRHI->GetName()):
+	 * D3D11 d3d11, D3D12 d3d12, Vulkan vulkan, Metal metal, OpenGL opengl (or
+	 * opengles when bOpenGlEs: Android), Null or empty: empty (not sent),
+	 * another name: other. Case does not matter.
+	 */
+	static FString GraphicsApiOf(const FString& RhiName, bool bOpenGlEs);
+	/** The model of FPlatformMisc::GetDeviceMakeAndModel() ("Google|Pixel 8" is "Pixel 8"): the text after the last |, else all of it. */
+	static FString DeviceModelOf(const FString& MakeAndModel);
 	/** context.screen, or nullptr when it is not sent. Set once in Init(). */
 	const TSharedPtr<FJsonObject>& GetScreenContext() const { return ScreenContext; }
 	/** context.system, or nullptr when it is not sent. Set once in Init(). */
@@ -552,6 +625,9 @@ private:
 	void SendTraits(const TSharedRef<FJsonObject>& Values);
 	void UpdateLink();
 	void UpdateSteamLink();
+	/** Android install referrer (P-3032): one call of RequestInstallReferrer per launch, when it is wanted. */
+	void UpdateInstallReferrer();
+	void OnInstallReferrer(const FManalensInstallReferrer& Answer);
 	/** Sets ScreenContext and SystemContext from the details: control characters to spaces, trimmed, cut, and only the values the collector accepts. */
 	void SetDeviceDetails(const FManalensDeviceDetails& Details);
 	/** One call of ReadStoreAppId when a read is left and due. */
@@ -597,6 +673,8 @@ private:
 	/** context.screen and context.system (P-2893), or nullptr (the key is not sent). Set once in Init(). */
 	TSharedPtr<FJsonObject> ScreenContext;
 	TSharedPtr<FJsonObject> SystemContext;
+	/** context.app.engine_version, or empty (the key is not sent). Set once in Init(). */
+	FString EngineVersion;
 	double NextStoreAppIdAt = 0.0;
 	double SessionStartedAt = 0.0;
 	double LastActivityAt = 0.0;
@@ -627,6 +705,11 @@ private:
 	bool bSteamTicketPending = false;
 	int32 SteamLinkTriesLeft = SteamLinkTries;
 	double NextSteamLinkAt = 0.0;
+	/** Android install referrer: RequestInstallReferrer was called in this launch, and its answer is not here yet. */
+	bool bInstallReferrerAsked = false;
+	bool bInstallReferrerPending = false;
+	/** The install_referrer event is queued; its "sent" state is written after the queue is on disk. */
+	bool bInstallReferrerSentPending = false;
 	TArray<FString> RecentEvents;
 	bool bInBeforeSend = false;
 	TMap<FString, double> ErrorSeen;

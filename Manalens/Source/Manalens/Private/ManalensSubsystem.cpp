@@ -12,6 +12,7 @@
 #include "HAL/PlatformTime.h"
 #include "HttpManager.h"
 #include "HttpModule.h"
+#include "ManalensAndroid.h"
 #include "ManalensClient.h"
 #include "ManalensSettings.h"
 #include "Misc/App.h"
@@ -206,6 +207,14 @@ void UManalensSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		IOnlineSubsystem* Steam = IOnlineSubsystem::IsLoaded(STEAM_SUBSYSTEM) ? IOnlineSubsystem::Get(STEAM_SUBSYSTEM) : nullptr;
 		return Steam ? Steam->GetAppId() : FString();
 	};
+#if PLATFORM_ANDROID
+	// Android install referrer (P-3032): Google Play, through Manalens_UPL.xml. The
+	// client asks once per launch after consent, until it was sent.
+	Client->RequestInstallReferrer = [](TFunction<void(const FManalensInstallReferrer&)> Done)
+	{
+		ManalensAndroid::RequestInstallReferrer(MoveTemp(Done));
+	};
+#endif
 	if (!Client->Init(Config))
 	{
 		Client.Reset();
