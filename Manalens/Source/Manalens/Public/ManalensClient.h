@@ -175,7 +175,7 @@ public:
 	static constexpr double ErrorDedupeSeconds = 1.0;
 	static constexpr double ErrorWindowSeconds = 10.0;
 	static constexpr int32 ErrorWindowMax = 20;
-	static constexpr const TCHAR* CrossDomainParam = TEXT("mana_aid");
+	static constexpr const TCHAR* CrossDomainParam = TEXT("mn_aid");
 	static constexpr const TCHAR* StateFileName = TEXT("manalens_state.json");
 	static constexpr const TCHAR* QueueFileName = TEXT("manalens_queue.txt");
 	static constexpr const TCHAR* OptOutFileName = TEXT("manalens_optout");
@@ -375,9 +375,9 @@ public:
 	/** A normal exit: marks the saved session as exited (not a crash) and saves the queue. */
 	void FinishShutdown();
 	/**
-	 * Open your website from the game: adds mana_aid=<anonymous ID> to the URL. The web SDK on
+	 * Open your website from the game: adds mn_aid=<anonymous ID> to the URL. The web SDK on
 	 * your website links the browser to this game install (an alias event), so reports count one
-	 * player. Keeps the query and the fragment, and replaces a mana_aid that is already there.
+	 * player. Keeps the query and the fragment, and replaces a mn_aid that is already there.
 	 * Before consent, or without an anonymous ID, the URL is unchanged.
 	 */
 	FString GetCrossDomainUrl(const FString& Url) const;

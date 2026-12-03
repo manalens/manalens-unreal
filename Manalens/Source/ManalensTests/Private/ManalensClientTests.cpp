@@ -1350,14 +1350,14 @@ bool FManalensIdentityTest::RunTest(const FString& Parameters)
 	TSharedRef<FManalensClient> Client = H.Start();
 	const FString Id = Client->GetAnonymousId();
 	const auto Url = [&Client](const TCHAR* In) { return Client->GetCrossDomainUrl(In); };
-	TestEqual(TEXT("adds mana_aid to a plain URL"), Url(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mana_aid=%s"), *Id));
-	TestEqual(TEXT("keeps the query"), Url(TEXT("https://example.com/wiki?a=1&b=two")), FString::Printf(TEXT("https://example.com/wiki?a=1&b=two&mana_aid=%s"), *Id));
-	TestEqual(TEXT("keeps the fragment"), Url(TEXT("https://example.com/wiki#top")), FString::Printf(TEXT("https://example.com/wiki?mana_aid=%s#top"), *Id));
-	TestEqual(TEXT("keeps the query and the fragment"), Url(TEXT("https://example.com/?a=1#top")), FString::Printf(TEXT("https://example.com/?a=1&mana_aid=%s#top"), *Id));
-	TestEqual(TEXT("replaces a mana_aid that is already there"), Url(TEXT("https://example.com/?mana_aid=old&a=1&mana_aid=older#top")), FString::Printf(TEXT("https://example.com/?a=1&mana_aid=%s#top"), *Id));
-	TestEqual(TEXT("keeps a parameter whose name only starts with mana_aid"), Url(TEXT("https://example.com/?mana_aid_x=1")), FString::Printf(TEXT("https://example.com/?mana_aid_x=1&mana_aid=%s"), *Id));
-	TestEqual(TEXT("an empty query gets only mana_aid"), Url(TEXT("https://example.com/?")), FString::Printf(TEXT("https://example.com/?mana_aid=%s"), *Id));
-	TestEqual(TEXT("the value is only the anonymous ID"), Url(TEXT("https://example.com/")), FString::Printf(TEXT("https://example.com/?mana_aid=%s"), *Id));
+	TestEqual(TEXT("adds mn_aid to a plain URL"), Url(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mn_aid=%s"), *Id));
+	TestEqual(TEXT("keeps the query"), Url(TEXT("https://example.com/wiki?a=1&b=two")), FString::Printf(TEXT("https://example.com/wiki?a=1&b=two&mn_aid=%s"), *Id));
+	TestEqual(TEXT("keeps the fragment"), Url(TEXT("https://example.com/wiki#top")), FString::Printf(TEXT("https://example.com/wiki?mn_aid=%s#top"), *Id));
+	TestEqual(TEXT("keeps the query and the fragment"), Url(TEXT("https://example.com/?a=1#top")), FString::Printf(TEXT("https://example.com/?a=1&mn_aid=%s#top"), *Id));
+	TestEqual(TEXT("replaces a mn_aid that is already there"), Url(TEXT("https://example.com/?mn_aid=old&a=1&mn_aid=older#top")), FString::Printf(TEXT("https://example.com/?a=1&mn_aid=%s#top"), *Id));
+	TestEqual(TEXT("keeps a parameter whose name only starts with mn_aid"), Url(TEXT("https://example.com/?mn_aid_x=1")), FString::Printf(TEXT("https://example.com/?mn_aid_x=1&mn_aid=%s"), *Id));
+	TestEqual(TEXT("an empty query gets only mn_aid"), Url(TEXT("https://example.com/?")), FString::Printf(TEXT("https://example.com/?mn_aid=%s"), *Id));
+	TestEqual(TEXT("the value is only the anonymous ID"), Url(TEXT("https://example.com/")), FString::Printf(TEXT("https://example.com/?mn_aid=%s"), *Id));
 
 	Client->Identify(TEXT("player_42"), Object({ { TEXT("plan"), Str(TEXT("supporter")) } }));
 	TestEqual(TEXT("user ID"), Client->GetUserId(), FString(TEXT("player_42")));
@@ -1366,7 +1366,7 @@ bool FManalensIdentityTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Reset clears the user ID"), Client->GetUserId().IsEmpty());
 	TestNotEqual(TEXT("Reset makes a new anonymous ID"), Client->GetAnonymousId(), Id);
 	TestNotEqual(TEXT("Reset starts a new session"), Client->GetSessionId(), Session);
-	TestEqual(TEXT("after Reset the URL has the new anonymous ID"), Url(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mana_aid=%s"), *Client->GetAnonymousId()));
+	TestEqual(TEXT("after Reset the URL has the new anonymous ID"), Url(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mn_aid=%s"), *Client->GetAnonymousId()));
 	const TArray<TSharedPtr<FJsonObject>> Events = Queued(*Client);
 	TestEqual(TEXT("events"), FString::Join(Names(Events), TEXT(",")), FString(TEXT("session_start,game_open,identify,session_end,session_start")));
 	TestEqual(TEXT("identify carries the traits"), Events[2]->GetObjectField(TEXT("traits"))->GetStringField(TEXT("plan")), FString(TEXT("supporter")));

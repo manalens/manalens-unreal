@@ -1344,7 +1344,7 @@ FString FManalensClient::GetCrossDomainUrl(const FString& InUrl) const
 		Query = Base.Mid(QuestionAt + 1);
 		Base = Base.Left(QuestionAt);
 	}
-	// Keep the other parameters as they are. Drop a mana_aid that is already there.
+	// Keep the other parameters as they are. Drop a mn_aid that is already there.
 	TArray<FString> Params;
 	Query.ParseIntoArray(Params, TEXT("&"), true);
 	Params.RemoveAll([](const FString& Param)

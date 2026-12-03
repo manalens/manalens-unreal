@@ -94,7 +94,7 @@ public:
 	void Reset();
 
 	/**
-	 * Open your website from the game: adds mana_aid=<anonymous ID> to the URL.
+	 * Open your website from the game: adds mn_aid=<anonymous ID> to the URL.
 	 * The web SDK on your website links the browser to this game install (an alias event), so reports count one player.
 	 * Before consent, or without an anonymous ID, it returns the URL unchanged.
 	 */

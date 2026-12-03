@@ -88,13 +88,13 @@ A Mac App Store build keeps the sandbox and needs `com.apple.security.network.cl
 
 ## Open your website from the game
 
-`GetCrossDomainUrl(Url)` adds `mana_aid=<anonymous ID>`. The web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. In Blueprint, use **Get Cross Domain URL**.
+`GetCrossDomainUrl(Url)` adds `mn_aid=<anonymous ID>`. The web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. In Blueprint, use **Get Cross Domain URL**.
 
 ```cpp
 FPlatformProcess::LaunchURL(*Manalens->GetCrossDomainUrl(TEXT("https://example.com/wiki")), nullptr, nullptr);
 ```
 
-It keeps the query and the fragment, and replaces a `mana_aid` that is already in the URL. Before consent, after the player opts out, or without an anonymous ID, it returns the URL unchanged. After **Reset**, the URL has the new anonymous ID.
+It keeps the query and the fragment, and replaces a `mn_aid` that is already in the URL. Before consent, after the player opts out, or without an anonymous ID, it returns the URL unchanged. After **Reset**, the URL has the new anonymous ID.
 
 ## No network
 

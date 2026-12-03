@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Breaking: `GetHandoffUrl()` is renamed `GetCrossDomainUrl()` (client and subsystem), and the Blueprint node **Get Handoff URL** is now **Get Cross Domain URL**. The URL parameter is now `mana_aid=<anonymous id>` (was `mana_handoff`), without a timestamp. Open your website from the game: the web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. A `mana_aid` that is already in the URL is replaced. The anonymous ID is URL-encoded. Before consent, after an opt-out, or without an anonymous ID, the URL is unchanged, as before. The query and the fragment are kept. `GetHandoffUrl` and `mana_handoff` are removed, with no alias: replace the old node in your Blueprints. Test: `Manalens.Identity.GetCrossDomainUrlAndReset`.
+- Breaking: `GetHandoffUrl()` is renamed `GetCrossDomainUrl()` (client and subsystem), and the Blueprint node **Get Handoff URL** is now **Get Cross Domain URL**. The URL parameter is now `mn_aid=<anonymous id>` (was `mana_handoff`), without a timestamp. Open your website from the game: the web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. A `mn_aid` that is already in the URL is replaced. The anonymous ID is URL-encoded. Before consent, after an opt-out, or without an anonymous ID, the URL is unchanged, as before. The query and the fragment are kept. `GetHandoffUrl` and `mana_handoff` are removed, with no alias: replace the old node in your Blueprints. Test: `Manalens.Identity.GetCrossDomainUrlAndReset`.
 
 ## 0.12.0 (2026-11-29)
 
