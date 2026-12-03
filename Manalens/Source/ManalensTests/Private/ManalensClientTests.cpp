@@ -2110,7 +2110,7 @@ bool FManalensInstallReferrerTest::RunTest(const FString& Parameters)
 		}
 	}
 	{
-		// A long referrer is cut to 1024 characters; an empty one sends nothing but is remembered.
+		// A long referrer is cut to 1024 characters; an empty one sends the event without it.
 		FHarness H;
 		H.bHold = true;
 		FManalensConfig Config = H.Config();
@@ -2135,7 +2135,11 @@ bool FManalensInstallReferrerTest::RunTest(const FString& Parameters)
 		TSharedRef<FManalensClient> Client2 = Launch(H2, Config2, Play2);
 		Client2->Update();
 		Play2.Done(Answer(FManalensInstallReferrer::Ok, TEXT("")));
-		TestEqual(TEXT("empty referrer: no event"), Referrers(*Client2).Num(), 0);
+		const TArray<TSharedPtr<FJsonObject>> Empty = Referrers(*Client2);
+		if (TestEqual(TEXT("empty referrer: one event"), Empty.Num(), 1))
+		{
+			TestFalse(TEXT("empty referrer: no referrer property"), Empty[0]->GetObjectField(TEXT("properties"))->HasField(TEXT("referrer")));
+		}
 		FFakePlay Next;
 		TSharedRef<FManalensClient> Relaunch = Launch(H2, Config2, Next);
 		Relaunch->Update();

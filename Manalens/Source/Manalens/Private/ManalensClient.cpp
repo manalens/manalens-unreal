@@ -1182,29 +1182,29 @@ void FManalensClient::OnInstallReferrer(const FManalensInstallReferrer& Answer)
 	}
 	if (Answer.ResponseCode == FManalensInstallReferrer::Ok)
 	{
-		// The referrer is 1 to 1024 characters; the times only when Play knows them.
-		const FString Referrer = Answer.Referrer.Left(MaxString);
-		if (!Referrer.TrimStartAndEnd().IsEmpty())
+		// The referrer is 1 to 1024 characters, left out when Play gives none; the times only when Play knows them.
+		const FString Referrer = Answer.Referrer.TrimStartAndEnd().IsEmpty() ? FString() : Answer.Referrer.Left(MaxString);
+		TSharedPtr<FJsonObject> Properties = MakeShared<FJsonObject>();
+		if (!Referrer.IsEmpty())
 		{
-			TSharedPtr<FJsonObject> Properties = MakeShared<FJsonObject>();
 			Properties->SetStringField(TEXT("referrer"), Referrer);
-			if (Answer.ReferrerClickSeconds > 0)
-			{
-				Properties->SetField(TEXT("referrer_click_s"), Number(static_cast<double>(Answer.ReferrerClickSeconds)));
-			}
-			if (Answer.InstallBeginSeconds > 0)
-			{
-				Properties->SetField(TEXT("install_begin_s"), Number(static_cast<double>(Answer.InstallBeginSeconds)));
-			}
-			Enqueue(TEXT("track"), InstallReferrerEvent, Properties);
-			SaveQueue(); // On disk before the state says it was sent.
-			bFlushRequested = true;
 		}
+		if (Answer.ReferrerClickSeconds > 0)
+		{
+			Properties->SetField(TEXT("referrer_click_s"), Number(static_cast<double>(Answer.ReferrerClickSeconds)));
+		}
+		if (Answer.InstallBeginSeconds > 0)
+		{
+			Properties->SetField(TEXT("install_begin_s"), Number(static_cast<double>(Answer.InstallBeginSeconds)));
+		}
+		Enqueue(TEXT("track"), InstallReferrerEvent, Properties);
+		SaveQueue(); // On disk before the state says it was sent.
+		bFlushRequested = true;
 		State->SetStringField(InstallReferrerStateKey, TEXT("sent"));
 		SaveState();
 		if (Config.bDebug)
 		{
-			UE_LOG(LogManalens, Log, TEXT("Manalens: Google Play install referrer %s"), Referrer.TrimStartAndEnd().IsEmpty() ? TEXT("is empty; not sent") : TEXT("queued"));
+			UE_LOG(LogManalens, Log, TEXT("Manalens: Google Play install referrer queued%s"), Referrer.IsEmpty() ? TEXT(" (no referrer string)") : TEXT(""));
 		}
 		return;
 	}
