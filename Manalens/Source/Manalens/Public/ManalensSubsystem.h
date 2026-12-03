@@ -94,7 +94,7 @@ public:
 	void Reset();
 
 	/**
-	 * Makes a link to your website that keeps this player: adds mn_handoff=<anonymous ID>.<unix seconds> to the URL.
+	 * Makes a link to your website that keeps this player: adds mana_handoff=<anonymous ID>.<unix seconds> to the URL.
 	 * The value holds the current time, so call it when the player clicks (the link works for 10 minutes).
 	 * Before consent, or without an anonymous ID, it returns the URL unchanged.
 	 */
