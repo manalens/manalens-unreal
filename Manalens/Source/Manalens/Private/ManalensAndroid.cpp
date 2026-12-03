@@ -77,4 +77,46 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeManalensInstallRefe
 	AnswerInstallReferrer(Result);
 }
 
+
+FString ManalensAndroid::InternalFilesDir()
+{
+	JNIEnv* Env = FAndroidApplication::GetJavaEnv();
+	if (!Env || !FJavaWrapper::GameActivityThis)
+	{
+		return FString();
+	}
+	FString Out;
+	jclass ContextClass = Env->FindClass("android/content/Context");
+	jclass FileClass = Env->FindClass("java/io/File");
+	if (ContextClass && FileClass)
+	{
+		const jmethodID GetFilesDir = Env->GetMethodID(ContextClass, "getFilesDir", "()Ljava/io/File;");
+		const jmethodID GetAbsolutePath = Env->GetMethodID(FileClass, "getAbsolutePath", "()Ljava/lang/String;");
+		jobject Dir = GetFilesDir ? Env->CallObjectMethod(FJavaWrapper::GameActivityThis, GetFilesDir) : nullptr;
+		jstring Path = (Dir && GetAbsolutePath) ? (jstring)Env->CallObjectMethod(Dir, GetAbsolutePath) : nullptr;
+		if (Path)
+		{
+			Out = FJavaHelper::FStringFromLocalRef(Env, Path);
+		}
+		if (Dir)
+		{
+			Env->DeleteLocalRef(Dir);
+		}
+	}
+	if (Env->ExceptionCheck())
+	{
+		Env->ExceptionClear();
+		Out.Reset();
+	}
+	if (ContextClass)
+	{
+		Env->DeleteLocalRef(ContextClass);
+	}
+	if (FileClass)
+	{
+		Env->DeleteLocalRef(FileClass);
+	}
+	return Out;
+}
+
 #endif // PLATFORM_ANDROID

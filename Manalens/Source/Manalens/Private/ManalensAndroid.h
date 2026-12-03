@@ -15,5 +15,11 @@ namespace ManalensAndroid
 	 * Java helper is missing, Done gets FManalensInstallReferrer::NoAnswer.
 	 */
 	void RequestInstallReferrer(TFunction<void(const FManalensInstallReferrer&)> Done);
+
+	/**
+	 * The app's internal files folder (Context.getFilesDir()), which only this
+	 * app can read. Empty when JNI is not ready.
+	 */
+	FString InternalFilesDir();
 }
 #endif

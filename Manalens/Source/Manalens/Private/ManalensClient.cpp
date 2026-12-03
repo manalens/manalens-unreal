@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Manalens. MIT License.
 
 #include "ManalensClient.h"
+#include "ManalensAndroid.h"
 
 #include "CoreGlobals.h"
 #include "GenericPlatform/GenericApplication.h"
@@ -288,9 +289,11 @@ bool FManalensClient::Init(const FManalensConfig& InConfig)
 	if (Config.StorageDir.IsEmpty())
 	{
 #if PLATFORM_ANDROID
-		// On Android the project Saved folder is not writable in a packaged game; the
-		// persistent download folder is the app's own storage and survives updates.
-		Config.StorageDir = FPaths::Combine(FPaths::ProjectPersistentDownloadDir(), TEXT("Manalens"));
+		// A packaged Android game cannot write to the project Saved folder. Keep the
+		// state and the queue in internal storage (getFilesDir()), which only this app
+		// can read; external storage is readable by other apps on Android 10 and older.
+		const FString InternalDir = ManalensAndroid::InternalFilesDir();
+		Config.StorageDir = FPaths::Combine(InternalDir.IsEmpty() ? FPaths::ProjectPersistentDownloadDir() : InternalDir, TEXT("Manalens"));
 #else
 		Config.StorageDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Manalens"));
 #endif
