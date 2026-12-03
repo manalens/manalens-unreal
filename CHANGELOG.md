@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Found in an Android 15 emulator test (UE 5.8.4, NDK r27c).
+
+- Fix: the plugin did not compile for Android. Two loops over `FJsonObject::Values` named an `FString` key type, but UE 5.8 uses a different key type there. Android builds treat the copy as an error. The loops now use `const auto&` and convert the key one time.
+- Fix: on Android the SDK could not save its state, because a packaged game cannot write to the project `Saved` folder. Each launch got a new anonymous ID, `is_first_open: true`, and another `install_referrer` event. On Android the state is now in `FPaths::ProjectPersistentDownloadDir()/Manalens`, the app's own storage.
+- Fix: on Android, `device_model` was the hardware board name (for example `ranchu`), and `cpu` was the device model. Now `device_model` is the model (`Build.MODEL`) and `cpu` is the chipset.
+
 ## 0.13.0 (2026-12-03)
 
 - Breaking: `GetHandoffUrl()` is renamed `GetCrossDomainUrl()` (client and subsystem), and the Blueprint node **Get Handoff URL** is now **Get Cross Domain URL**. The URL parameter is now `mn_aid=<anonymous id>` (was `mana_handoff`), without a timestamp. Open your website from the game: the web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. A `mn_aid` that is already in the URL is replaced. The anonymous ID is URL-encoded. Before consent, after an opt-out, or without an anonymous ID, the URL is unchanged, as before. The query and the fragment are kept. `GetHandoffUrl` and `mana_handoff` are removed, with no alias: replace the old node in your Blueprints. Test: `Manalens.Identity.GetCrossDomainUrlAndReset`.

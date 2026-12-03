@@ -287,7 +287,13 @@ bool FManalensClient::Init(const FManalensConfig& InConfig)
 	}
 	if (Config.StorageDir.IsEmpty())
 	{
+#if PLATFORM_ANDROID
+		// On Android the project Saved folder is not writable in a packaged game; the
+		// persistent download folder is the app's own storage and survives updates.
+		Config.StorageDir = FPaths::Combine(FPaths::ProjectPersistentDownloadDir(), TEXT("Manalens"));
+#else
 		Config.StorageDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Manalens"));
+#endif
 	}
 	IFileManager::Get().MakeDirectory(*Config.StorageDir, true);
 	SetEndpoint(Config.Endpoint);
@@ -404,15 +410,17 @@ void FManalensClient::Traits(const TSharedPtr<FJsonObject>& InTraits)
 	TArray<FString> Dropped;
 	if (InTraits.IsValid())
 	{
-		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : InTraits->Values)
+		for (const auto& Pair : InTraits->Values)
 		{
-			if (ProtectedTraits().Contains(Pair.Key))
+			// The key type of FJsonObject::Values differs by engine version and platform; use one FString.
+			const FString Key(Pair.Key);
+			if (ProtectedTraits().Contains(Key))
 			{
-				Dropped.Add(Pair.Key);
+				Dropped.Add(Key);
 			}
 			else
 			{
-				Kept->SetField(Pair.Key, Pair.Value);
+				Kept->SetField(Key, Pair.Value);
 			}
 		}
 	}
@@ -437,7 +445,7 @@ void FManalensClient::Traits(const TSharedPtr<FJsonObject>& InTraits)
 		{
 			HeldTraits = MakeShared<FJsonObject>();
 		}
-		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Values->Values)
+		for (const auto& Pair : Values->Values)
 		{
 			HeldTraits->SetField(Pair.Key, Pair.Value);
 		}
@@ -1825,7 +1833,12 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 #endif
 	Out.OsVersion = FPlatformMisc::GetOSVersion();
 #endif
+#if PLATFORM_ANDROID
+	// On Android GetCPUBrand() is the device model; the chipset (Build.HARDWARE or the SoC) is the CPU.
+	Out.Cpu = FPlatformMisc::GetCPUChipset();
+#else
 	Out.Cpu = FPlatformMisc::GetCPUBrand();
+#endif
 #if PLATFORM_CPU_X86_FAMILY && PLATFORM_64BITS
 	Out.CpuArch = TEXT("x64");
 #elif PLATFORM_CPU_X86_FAMILY
@@ -1839,7 +1852,10 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 #endif
 	Out.CpuCores = FPlatformMisc::NumberOfCoresIncludingHyperthreads();
 	Out.MemoryBytes = FPlatformMemory::GetConstants().TotalPhysical;
-#if PLATFORM_ANDROID || PLATFORM_IOS
+#if PLATFORM_ANDROID
+	// On Android the last part of GetDeviceMakeAndModel() is the hardware board, not the model.
+	Out.DeviceModel = FAndroidMisc::GetDeviceModel().TrimStartAndEnd();
+#elif PLATFORM_IOS
 	// Only on mobile: on desktop the engine gives the board or CPU name.
 	Out.DeviceModel = DeviceModelOf(FPlatformMisc::GetDeviceMakeAndModel());
 #endif
