@@ -12,6 +12,7 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformStackWalk.h"
 #include "HAL/PlatformTime.h"
+#include "GenericPlatform/GenericPlatformHttp.h"
 #include "HttpModule.h"
 #include "Interfaces/IHttpRequest.h"
 #include "Interfaces/IHttpResponse.h"
@@ -1421,7 +1422,7 @@ void FManalensClient::FinishShutdown()
 	SaveQueue();
 }
 
-FString FManalensClient::GetHandoffUrl(const FString& InUrl) const
+FString FManalensClient::GetCrossDomainUrl(const FString& InUrl) const
 {
 	if (!bIdentityActive || AnonymousId.IsEmpty())
 	{
@@ -1435,12 +1436,24 @@ FString FManalensClient::GetHandoffUrl(const FString& InUrl) const
 		Fragment = Base.Mid(HashAt);
 		Base = Base.Left(HashAt);
 	}
-	FString Separator = Base.Contains(TEXT("?")) ? TEXT("&") : TEXT("?");
-	if (Base.EndsWith(TEXT("?")) || Base.EndsWith(TEXT("&")))
+	FString Query;
+	int32 QuestionAt = INDEX_NONE;
+	if (Base.FindChar(TEXT('?'), QuestionAt))
 	{
-		Separator.Reset();
+		Query = Base.Mid(QuestionAt + 1);
+		Base = Base.Left(QuestionAt);
 	}
-	return FString::Printf(TEXT("%s%s%s=%s.%lld%s"), *Base, *Separator, HandoffParam, *AnonymousId, static_cast<long long>(FMath::FloorToDouble(Now())), *Fragment);
+	// Keep the other parameters as they are. Drop a mn_aid that is already there.
+	TArray<FString> Params;
+	Query.ParseIntoArray(Params, TEXT("&"), true);
+	Params.RemoveAll([](const FString& Param)
+	{
+		int32 EqualsAt = INDEX_NONE;
+		const FString Key = Param.FindChar(TEXT('='), EqualsAt) ? Param.Left(EqualsAt) : Param;
+		return Key.Equals(CrossDomainParam, ESearchCase::CaseSensitive);
+	});
+	Params.Add(FString::Printf(TEXT("%s=%s"), CrossDomainParam, *FGenericPlatformHttp::UrlEncode(AnonymousId)));
+	return Base + TEXT("?") + FString::Join(Params, TEXT("&")) + Fragment;
 }
 
 TArray<FString> FManalensClient::GetQueuedEvents() const

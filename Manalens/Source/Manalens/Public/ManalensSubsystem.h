@@ -94,12 +94,12 @@ public:
 	void Reset();
 
 	/**
-	 * Makes a link to your website that keeps this player: adds mana_handoff=<anonymous ID>.<unix seconds> to the URL.
-	 * The value holds the current time, so call it when the player clicks (the link works for 10 minutes).
+	 * Open your website from the game: adds mn_aid=<anonymous ID> to the URL.
+	 * The web SDK on your website links the browser to this game install (an alias event), so reports count one player.
 	 * Before consent, or without an anonymous ID, it returns the URL unchanged.
 	 */
-	UFUNCTION(BlueprintPure, Category = "Manalens", meta = (DisplayName = "Get Handoff URL"))
-	FString GetHandoffUrl(const FString& Url) const;
+	UFUNCTION(BlueprintPure, Category = "Manalens", meta = (DisplayName = "Get Cross Domain URL"))
+	FString GetCrossDomainUrl(const FString& Url) const;
 
 	UFUNCTION(BlueprintPure, Category = "Manalens")
 	FString GetAnonymousId() const;

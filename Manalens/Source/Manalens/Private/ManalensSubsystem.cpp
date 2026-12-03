@@ -495,9 +495,9 @@ void UManalensSubsystem::Reset()
 	}
 }
 
-FString UManalensSubsystem::GetHandoffUrl(const FString& Url) const
+FString UManalensSubsystem::GetCrossDomainUrl(const FString& Url) const
 {
-	return Client.IsValid() ? Client->GetHandoffUrl(Url) : Url;
+	return Client.IsValid() ? Client->GetCrossDomainUrl(Url) : Url;
 }
 
 FString UManalensSubsystem::GetAnonymousId() const
