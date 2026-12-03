@@ -854,7 +854,7 @@ bool FManalensConsentTest::RunTest(const FString& Parameters)
 		Client->Identify(TEXT("player_42"));
 		TestEqual(TEXT("no events before consent"), Client->GetQueueSize(), 0);
 		TestTrue(TEXT("no ID before consent"), Client->GetAnonymousId().IsEmpty());
-		TestEqual(TEXT("GetHandoffUrl is unchanged before consent"), Client->GetHandoffUrl(TEXT("https://example.com")), FString(TEXT("https://example.com")));
+		TestEqual(TEXT("GetCrossDomainUrl is unchanged before consent"), Client->GetCrossDomainUrl(TEXT("https://example.com")), FString(TEXT("https://example.com")));
 
 		Client->SetConsent(true);
 		TestTrue(TEXT("consent starts the identity"), Client->IsIdentityActive());
@@ -872,6 +872,7 @@ bool FManalensConsentTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("withdrawn: no anonymous ID"), Client->GetAnonymousId().IsEmpty());
 		TestTrue(TEXT("withdrawn: no session"), Client->GetSessionId().IsEmpty());
 		TestTrue(TEXT("withdrawn: no user ID"), Client->GetUserId().IsEmpty());
+		TestEqual(TEXT("withdrawn: GetCrossDomainUrl is unchanged"), Client->GetCrossDomainUrl(TEXT("https://example.com/?a=1#top")), FString(TEXT("https://example.com/?a=1#top")));
 		TestFalse(TEXT("withdrawn: the queue file is deleted"), IFileManager::Get().FileExists(*QueuePath));
 		TestTrue(TEXT("withdrawn: the opt-out marker exists"), IFileManager::Get().FileExists(*OptOutPath));
 		FString State;
@@ -1340,7 +1341,7 @@ bool FManalensBeforeSendTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensIdentityTest, "Manalens.Identity.GetHandoffUrlAndReset", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensIdentityTest, "Manalens.Identity.GetCrossDomainUrlAndReset", Flags)
 bool FManalensIdentityTest::RunTest(const FString& Parameters)
 {
 	FHarness H;
@@ -1348,9 +1349,15 @@ bool FManalensIdentityTest::RunTest(const FString& Parameters)
 	H.bSequentialIds = false;
 	TSharedRef<FManalensClient> Client = H.Start();
 	const FString Id = Client->GetAnonymousId();
-	const FString Stamp = FString::Printf(TEXT("%lld"), static_cast<long long>(H.Time));
-	TestEqual(TEXT("GetHandoffUrl adds mana_handoff"), Client->GetHandoffUrl(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mana_handoff=%s.%s"), *Id, *Stamp));
-	TestEqual(TEXT("GetHandoffUrl keeps the query and the fragment"), Client->GetHandoffUrl(TEXT("https://example.com/?a=1#top")), FString::Printf(TEXT("https://example.com/?a=1&mana_handoff=%s.%s#top"), *Id, *Stamp));
+	const auto Url = [&Client](const TCHAR* In) { return Client->GetCrossDomainUrl(In); };
+	TestEqual(TEXT("adds mn_aid to a plain URL"), Url(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mn_aid=%s"), *Id));
+	TestEqual(TEXT("keeps the query"), Url(TEXT("https://example.com/wiki?a=1&b=two")), FString::Printf(TEXT("https://example.com/wiki?a=1&b=two&mn_aid=%s"), *Id));
+	TestEqual(TEXT("keeps the fragment"), Url(TEXT("https://example.com/wiki#top")), FString::Printf(TEXT("https://example.com/wiki?mn_aid=%s#top"), *Id));
+	TestEqual(TEXT("keeps the query and the fragment"), Url(TEXT("https://example.com/?a=1#top")), FString::Printf(TEXT("https://example.com/?a=1&mn_aid=%s#top"), *Id));
+	TestEqual(TEXT("replaces a mn_aid that is already there"), Url(TEXT("https://example.com/?mn_aid=old&a=1&mn_aid=older#top")), FString::Printf(TEXT("https://example.com/?a=1&mn_aid=%s#top"), *Id));
+	TestEqual(TEXT("keeps a parameter whose name only starts with mn_aid"), Url(TEXT("https://example.com/?mn_aid_x=1")), FString::Printf(TEXT("https://example.com/?mn_aid_x=1&mn_aid=%s"), *Id));
+	TestEqual(TEXT("an empty query gets only mn_aid"), Url(TEXT("https://example.com/?")), FString::Printf(TEXT("https://example.com/?mn_aid=%s"), *Id));
+	TestEqual(TEXT("the value is only the anonymous ID"), Url(TEXT("https://example.com/")), FString::Printf(TEXT("https://example.com/?mn_aid=%s"), *Id));
 
 	Client->Identify(TEXT("player_42"), Object({ { TEXT("plan"), Str(TEXT("supporter")) } }));
 	TestEqual(TEXT("user ID"), Client->GetUserId(), FString(TEXT("player_42")));
@@ -1359,6 +1366,7 @@ bool FManalensIdentityTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Reset clears the user ID"), Client->GetUserId().IsEmpty());
 	TestNotEqual(TEXT("Reset makes a new anonymous ID"), Client->GetAnonymousId(), Id);
 	TestNotEqual(TEXT("Reset starts a new session"), Client->GetSessionId(), Session);
+	TestEqual(TEXT("after Reset the URL has the new anonymous ID"), Url(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mn_aid=%s"), *Client->GetAnonymousId()));
 	const TArray<TSharedPtr<FJsonObject>> Events = Queued(*Client);
 	TestEqual(TEXT("events"), FString::Join(Names(Events), TEXT(",")), FString(TEXT("session_start,game_open,identify,session_end,session_start")));
 	TestEqual(TEXT("identify carries the traits"), Events[2]->GetObjectField(TEXT("traits"))->GetStringField(TEXT("plan")), FString(TEXT("supporter")));
