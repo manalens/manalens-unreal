@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.1 (2026-12-04)
 
 Found in an Android 15 emulator test (UE 5.8.4, NDK r27c).
 
