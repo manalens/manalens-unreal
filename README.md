@@ -37,7 +37,7 @@ if (UManalensSubsystem* Manalens = GetGameInstance()->GetSubsystem<UManalensSubs
 
 Add `"Manalens"` to the dependencies in the `Build.cs` file of your game module.
 
-The other nodes are Identify, Traits, Link Steam Ticket, Set Consent, Flush, Track Error, Reset, and Get Cross Domain URL (see [Open your website from the game](#open-your-website-from-the-game)). The full guide, with every setting, is in the [Unreal SDK docs](https://docs.manalens.dev/sdks/unreal).
+The other nodes are Identify, Traits, Link Steam Ticket, Set Consent, Flush, Track Error, Reset, Get Cross Domain URL (see [Open your website from the game](#open-your-website-from-the-game)), Is Active, Is Tracking, Get Last Send Result, and Get Recent Events (see [Check that events arrive](#check-that-events-arrive)). The full guide, with every setting, is in the [Unreal SDK docs](https://docs.manalens.dev/sdks/unreal).
 
 ## Traits
 
@@ -101,6 +101,24 @@ FPlatformProcess::LaunchURL(*Manalens->GetCrossDomainUrl(TEXT("https://example.c
 ```
 
 It keeps the query and the fragment, and replaces a `mn_aid` that is already in the URL. Before consent, after the player opts out, or without an anonymous ID, it returns the URL unchanged. After **Reset**, the URL has the new anonymous ID.
+
+## Check that events arrive
+
+Three functions on the subsystem show what the SDK does. They are Blueprint nodes too.
+
+- `IsTracking()`: `true` when the SDK records events. It is `false` when the SDK is off or did not start, and before consent when **Consent Required** is on. (`IsActive()` is `true` when the SDK started, also before consent.)
+- `GetLastSendResult()`: the result of the last send, for example `HTTP 202: 12 events stored`, `HTTP 400 INVALID_EVENT: bad: 1 events dropped`, or `network error: kept in the queue, sent again later`. It is empty before the first response.
+- `GetRecentEvents()`: the JSON of the last 20 queued events, oldest first. The SDK keeps them after the send. `SetConsent(false)` clears them.
+
+```cpp
+UE_LOG(LogTemp, Log, TEXT("Manalens: tracking %d, last send: %s"), Manalens->IsTracking(), *Manalens->GetLastSendResult());
+for (const FString& Json : Manalens->GetRecentEvents())
+{
+    UE_LOG(LogTemp, Log, TEXT("%s"), *Json);
+}
+```
+
+The texts are the same as in the Unity SDK.
 
 ## No network
 

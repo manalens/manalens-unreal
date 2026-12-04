@@ -111,6 +111,18 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Manalens")
 	bool IsActive() const;
 
+	/** true when the SDK records events. false when it is off or did not start, and before consent when Consent Required is on. */
+	UFUNCTION(BlueprintPure, Category = "Manalens")
+	bool IsTracking() const;
+
+	/** The result of the last send, for example "HTTP 202: 12 events stored". Empty before the first response. */
+	UFUNCTION(BlueprintPure, Category = "Manalens")
+	FString GetLastSendResult() const;
+
+	/** The JSON of the last 20 queued events, oldest first, also after they were sent. SetConsent(false) clears them. */
+	UFUNCTION(BlueprintPure, Category = "Manalens")
+	TArray<FString> GetRecentEvents() const;
+
 	/** Events were dropped and will never be sent. Status is the HTTP status of a refusal, or 0 when the SDK dropped them itself. */
 	UPROPERTY(BlueprintAssignable, Category = "Manalens")
 	FManalensSendFailed OnSendFailed;

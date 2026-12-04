@@ -223,6 +223,8 @@ public:
 	static constexpr int32 MaxPropertyBytes = 8 * 1024;
 	static constexpr int32 MaxString = 1024;
 	static constexpr int32 Breadcrumbs = 20;
+	/** How many queued events GetRecentEvents() keeps (as RecentCount in the Unity SDK). */
+	static constexpr int32 RecentCount = 20;
 	/** Error limits (as the Godot and Unity SDKs): one fingerprint at most once a second, at most 20 errors in 10 seconds. */
 	static constexpr double ErrorDedupeSeconds = 1.0;
 	static constexpr double ErrorWindowSeconds = 10.0;
@@ -508,6 +510,10 @@ public:
 	const FManalensConfig& GetConfig() const { return Config; }
 	/** The JSON of each queued event, oldest first. */
 	TArray<FString> GetQueuedEvents() const;
+	/** The result of the last send, for example "HTTP 202: 12 events stored". Empty before the first response. */
+	const FString& GetLastSendResult() const { return LastSendResult; }
+	/** The JSON of the last RecentCount queued events, oldest first, also after they were sent. */
+	const TArray<FString>& GetRecentEvents() const { return RecentEvents; }
 
 	// Pure helpers (public for the tests) ------------------------------------
 
@@ -527,6 +533,17 @@ public:
 	 * count is read from the text, so it works on a body cut at 4096 characters.
 	 */
 	static int32 ParseRejected(const FString& Body, FString& OutCodes);
+	/**
+	 * The reason of a refusal in a collector response body: each reason code once
+	 * (for example INVALID_EVENT, SESSION_ID_REQUIRED), then the first message.
+	 * At most 300 characters. Empty when the body has none.
+	 */
+	static FString RefusalReason(const FString& Body);
+	/**
+	 * The text of GetLastSendResult() for one response: Total events were sent,
+	 * Stored of them were stored (a 2xx), InBatchLimit is the batch size after a 413.
+	 */
+	static FString DescribeSend(int32 Status, EManalensSendOutcome Outcome, int32 Total, int32 Stored, int32 InBatchLimit, const FString& Body);
 	/** Groups errors as the Godot and Unity SDKs do: 16 hex characters of SHA-1. */
 	static FString Fingerprint(const FString& ErrorType, const FString& Message, const FString& File, const FString& Function);
 	/** ISO 8601 UTC with milliseconds and Z, for example 2027-01-15T08:00:00.000Z. */
@@ -734,7 +751,11 @@ private:
 	bool bInstallReferrerPending = false;
 	/** The install_referrer event is queued; its "sent" state is written after the queue is on disk. */
 	bool bInstallReferrerSentPending = false;
+	/** The names of the last Breadcrumbs track events (the breadcrumbs of errors and hangs). */
+	TArray<FString> BreadcrumbEvents;
+	/** The JSON of the last RecentCount queued events, oldest first. Cleared by SetConsent(false). */
 	TArray<FString> RecentEvents;
+	FString LastSendResult;
 	bool bInBeforeSend = false;
 	TMap<FString, double> ErrorSeen;
 	TArray<double> ErrorTimes;

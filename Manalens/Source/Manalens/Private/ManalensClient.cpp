@@ -1054,6 +1054,7 @@ void FManalensClient::SetConsent(bool bGranted)
 	}
 	SaveState();
 	Queue.Reset();
+	RecentEvents.Reset();
 	bQueueDirty = false;
 	bInstallReferrerSentPending = false; // The queued event is gone: ask Play again later.
 	bFlushRequested = false;
@@ -1069,7 +1070,7 @@ void FManalensClient::SetConsent(bool bGranted)
 void FManalensClient::ClearErrorHistory()
 {
 	// Event names and error counts of the old player must never reach a later error.
-	RecentEvents.Reset();
+	BreadcrumbEvents.Reset();
 	ErrorSeen.Reset();
 	ErrorTimes.Reset();
 	ErrorsDropped = 0;
@@ -2165,20 +2166,21 @@ bool FManalensClient::Enqueue(const FString& Type, const FString& InEvent, const
 	}
 	if (Type == TEXT("track") && Event != TEXT("error"))
 	{
-		RecentEvents.Add(Event);
-		if (RecentEvents.Num() > Breadcrumbs)
+		BreadcrumbEvents.Add(Event);
+		if (BreadcrumbEvents.Num() > Breadcrumbs)
 		{
-			RecentEvents.RemoveAt(0);
+			BreadcrumbEvents.RemoveAt(0);
 		}
 		if (Hang)
 		{
-			Hang->SetBreadcrumbs(FString::Join(RecentEvents, TEXT(",")).Right(MaxString));
+			Hang->SetBreadcrumbs(FString::Join(BreadcrumbEvents, TEXT(",")).Right(MaxString));
 		}
 	}
 	FQueueEntry& Entry = Queue.AddDefaulted_GetRef();
 	Entry.At = When;
 	Entry.MessageId = MessageId;
 	Entry.Json = ToJson(Envelope);
+	const FString Json = Entry.Json; // Entry can move when the overflow is removed.
 	const int32 Overflow = Queue.Num() - Config.MaxQueue;
 	if (Overflow > 0)
 	{
@@ -2186,6 +2188,12 @@ bool FManalensClient::Enqueue(const FString& Type, const FString& InEvent, const
 		RaiseSendFailed(0, Overflow);
 	}
 	bQueueDirty = true;
+	// The last queued events, also after the send, to check what the game records.
+	RecentEvents.Add(Json);
+	if (RecentEvents.Num() > RecentCount)
+	{
+		RecentEvents.RemoveAt(0);
+	}
 	if (Config.bDebug)
 	{
 		UE_LOG(LogManalens, Log, TEXT("Manalens: queued %s %s"), *Type, *Event);
@@ -2491,7 +2499,8 @@ int32 FManalensClient::ParseRejected(const FString& Body, FString& OutCodes)
 
 void FManalensClient::OnResponse(const FManalensHttpResult& Result, const TSet<FString>& Ids)
 {
-	int32 Count = Ids.Num();
+	const int32 Total = Ids.Num();
+	int32 Count = Total;
 	EManalensSendOutcome Outcome = ClassifyStatus(Result.Status);
 	if (Outcome == EManalensSendOutcome::Split && Count <= 1)
 	{
@@ -2587,6 +2596,7 @@ void FManalensClient::OnResponse(const FManalensHttpResult& Result, const TSet<F
 		}
 	}
 	bSending = false;
+	LastSendResult = DescribeSend(Result.Status, Outcome, Total, Count, BatchLimit, Result.Body);
 	SaveQueue();
 	if (OnFlushed)
 	{
@@ -2596,6 +2606,67 @@ void FManalensClient::OnResponse(const FManalensHttpResult& Result, const TSet<F
 	{
 		bFlushRequested = true;
 	}
+}
+
+FString FManalensClient::RefusalReason(const FString& Body)
+{
+	// The same text as AnalyticsClient.RefusalReason in the Unity SDK: each
+	// "code" value once, in order, then the first "message" value (escapes kept).
+	if (Body.IsEmpty())
+	{
+		return FString();
+	}
+	TArray<FString> Codes;
+	FRegexMatcher Code(FRegexPattern(TEXT("\"code\"\\s*:\\s*\"([A-Z_]+)\"")), Body);
+	while (Code.FindNext())
+	{
+		Codes.AddUnique(Code.GetCaptureGroup(1));
+	}
+	FRegexMatcher Message(FRegexPattern(TEXT("\"message\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")), Body);
+	const bool bMessage = Message.FindNext();
+	if (Codes.Num() == 0 && !bMessage)
+	{
+		return FString();
+	}
+	FString Text = FString::Join(Codes, TEXT(", "));
+	if (bMessage)
+	{
+		Text += (Text.IsEmpty() ? TEXT("") : TEXT(": ")) + Message.GetCaptureGroup(1);
+	}
+	return Text.Left(300);
+}
+
+FString FManalensClient::DescribeSend(int32 Status, EManalensSendOutcome Outcome, int32 Total, int32 Stored, int32 InBatchLimit, const FString& Body)
+{
+	// The same text as LastSendResult in the Unity SDK.
+	if (Status <= 0)
+	{
+		return TEXT("network error: kept in the queue, sent again later");
+	}
+	const FString Why = RefusalReason(Body);
+	if (Outcome == EManalensSendOutcome::Sent)
+	{
+		FString Text = FString::Printf(TEXT("HTTP %d: %d events stored"), Status, Stored);
+		if (Total > Stored)
+		{
+			Text += FString::Printf(TEXT(", %d refused"), Total - Stored);
+			if (!Why.IsEmpty())
+			{
+				Text += FString::Printf(TEXT(" (%s)"), *Why);
+			}
+		}
+		return Text;
+	}
+	if (Outcome == EManalensSendOutcome::Split)
+	{
+		return FString::Printf(TEXT("HTTP 413: batch of %d events too large, sent again in batches of %d"), Total, InBatchLimit);
+	}
+	FString Text = FString::Printf(TEXT("HTTP %d"), Status);
+	if (!Why.IsEmpty())
+	{
+		Text += TEXT(" ") + Why;
+	}
+	return Text + (Outcome == EManalensSendOutcome::Drop ? FString::Printf(TEXT(": %d events dropped"), Total) : FString(TEXT(": kept in the queue, sent again later")));
 }
 
 void FManalensClient::RaiseSendFailed(int32 Status, int32 Dropped)
@@ -2651,9 +2722,9 @@ FString FManalensClient::RecordError(const FString& Message, const FManalensErro
 	{
 		Props->SetStringField(TEXT("stack"), Options.Stack.Left(MaxString));
 	}
-	if (RecentEvents.Num() > 0)
+	if (BreadcrumbEvents.Num() > 0)
 	{
-		Props->SetStringField(TEXT("breadcrumbs"), FString::Join(RecentEvents, TEXT(",")).Right(MaxString));
+		Props->SetStringField(TEXT("breadcrumbs"), FString::Join(BreadcrumbEvents, TEXT(",")).Right(MaxString));
 	}
 	for (const TPair<FString, FString>& Pair : Options.Properties)
 	{

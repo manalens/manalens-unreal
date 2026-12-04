@@ -516,3 +516,18 @@ bool UManalensSubsystem::IsActive() const
 {
 	return Client.IsValid() && Client->IsInitialized();
 }
+
+bool UManalensSubsystem::IsTracking() const
+{
+	return Client.IsValid() && Client->IsIdentityActive();
+}
+
+FString UManalensSubsystem::GetLastSendResult() const
+{
+	return Client.IsValid() ? Client->GetLastSendResult() : FString();
+}
+
+TArray<FString> UManalensSubsystem::GetRecentEvents() const
+{
+	return Client.IsValid() ? Client->GetRecentEvents() : TArray<FString>();
+}

@@ -3480,4 +3480,129 @@ bool FManalensHangThreadTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ---------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensLastSendResultTest, "Manalens.Debug.LastSendResultAndRecentEvents", ManalensTests::Flags)
+bool FManalensLastSendResultTest::RunTest(const FString& Parameters)
+{
+	// P-3042: the same texts and the same rules as LastSendResult and RecentEvents in the Unity SDK.
+	using namespace ManalensTests;
+	AddExpectedMessagePlain(TEXT("the collector refused 1 events (HTTP 400)"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("the collector refused 1 of 2 events (HTTP 202)"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	AddExpectedMessagePlain(TEXT("413: batch of 2 events too large, sending 1"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	FHarness H;
+	TSharedRef<FManalensClient> Client = H.Start();
+	TestEqual(TEXT("empty before the first response"), Client->GetLastSendResult(), FString());
+	TestEqual(TEXT("the start events"), FString::Join(Names(Queued(*Client)), TEXT(",")), FString(TEXT("session_start,game_open")));
+	TestTrue(TEXT("the recent events are the queued JSON"), Client->GetRecentEvents() == Client->GetQueuedEvents());
+	Client->Update();
+	TestEqual(TEXT("202"), Client->GetLastSendResult(), FString(TEXT("HTTP 202: 2 events stored")));
+	TestEqual(TEXT("kept after the send"), Client->GetRecentEvents().Num(), 2);
+
+	Client->Track(TEXT("level_start"));
+	H.Status = 400;
+	H.ResponseBody = TEXT("{\"error\":{\"code\":\"INVALID_EVENT\",\"message\":\"bad\"}}");
+	Client->Flush();
+	TestEqual(TEXT("400"), Client->GetLastSendResult(), FString(TEXT("HTTP 400 INVALID_EVENT: bad: 1 events dropped")));
+
+	Client->Track(TEXT("a"));
+	Client->Track(TEXT("b"));
+	H.Status = 202;
+	H.ResponseBody = TEXT("{\"accepted\":1,\"rejected\":1,\"errors\":[{\"index\":1,\"code\":\"INVALID_EVENT\",\"message\":\"x\"}]}");
+	Client->Flush();
+	TestEqual(TEXT("202 with a refused event"), Client->GetLastSendResult(), FString(TEXT("HTTP 202: 1 events stored, 1 refused (INVALID_EVENT: x)")));
+
+	H.ResponseBody.Reset();
+	Client->Track(TEXT("c"));
+	Client->Track(TEXT("d"));
+	H.Status = 413;
+	Client->Flush();
+	TestEqual(TEXT("413"), Client->GetLastSendResult(), FString(TEXT("HTTP 413: batch of 2 events too large, sent again in batches of 1")));
+	H.Status = 202;
+	Client->Update();
+	Client->Update();
+	TestEqual(TEXT("after the split"), Client->GetLastSendResult(), FString(TEXT("HTTP 202: 1 events stored")));
+
+	Client->Track(TEXT("server_down"));
+	H.Status = 503;
+	H.ResponseBody = TEXT("{\"error\":{\"code\":\"UNAVAILABLE\",\"message\":\"try later\"}}");
+	Client->Flush();
+	TestEqual(TEXT("503"), Client->GetLastSendResult(), FString(TEXT("HTTP 503 UNAVAILABLE: try later: kept in the queue, sent again later")));
+	H.ResponseBody.Reset();
+	H.Time += 600;
+	H.Status = 0;
+	Client->Flush();
+	TestEqual(TEXT("network error"), Client->GetLastSendResult(), FString(TEXT("network error: kept in the queue, sent again later")));
+
+	for (int32 Index = 0; Index < 30; ++Index)
+	{
+		Client->Track(FString::Printf(TEXT("e%d"), Index));
+	}
+	TestEqual(TEXT("at most RecentCount"), Client->GetRecentEvents().Num(), FManalensClient::RecentCount);
+	TestEqual(TEXT("RecentCount is 20, as in the Unity SDK"), FManalensClient::RecentCount, 20);
+	TestEqual(TEXT("oldest first"), ParseObject(Client->GetRecentEvents()[0])->GetStringField(TEXT("event")), FString(TEXT("e10")));
+	TestEqual(TEXT("newest last"), ParseObject(Client->GetRecentEvents().Last())->GetStringField(TEXT("event")), FString(TEXT("e29")));
+
+	const FString Before = Client->GetLastSendResult();
+	Client->Reset();
+	TestEqual(TEXT("Reset keeps the recent events"), Client->GetRecentEvents().Num(), FManalensClient::RecentCount);
+	TestEqual(TEXT("Reset adds the events of the new session"), ParseObject(Client->GetRecentEvents().Last())->GetStringField(TEXT("event")), FString(TEXT("session_start")));
+	TestEqual(TEXT("Reset keeps the last send result"), Client->GetLastSendResult(), Before);
+
+	Client->SetConsent(false);
+	TestEqual(TEXT("SetConsent(false) clears the recent events"), Client->GetRecentEvents().Num(), 0);
+	TestEqual(TEXT("SetConsent(false) keeps the last send result"), Client->GetLastSendResult(), Before);
+	Client->Track(TEXT("after_opt_out"));
+	TestEqual(TEXT("no recent events after the opt-out"), Client->GetRecentEvents().Num(), 0);
+
+	// The reason text, as AnalyticsClient.RefusalReason in the Unity SDK.
+	TestEqual(TEXT("no body"), FManalensClient::RefusalReason(FString()), FString());
+	TestEqual(TEXT("no codes"), FManalensClient::RefusalReason(TEXT("{\"accepted\":2}")), FString());
+	TestEqual(TEXT("codes once, then the message"), FManalensClient::RefusalReason(TEXT("{\"error\":{\"code\":\"INVALID_EVENT\",\"message\":\"bad \\\"x\\\"\",\"refused\":[{\"index\":0,\"code\":\"SESSION_ID_REQUIRED\"},{\"index\":1,\"code\":\"INVALID_EVENT\"}]}}")),
+		FString(TEXT("INVALID_EVENT, SESSION_ID_REQUIRED: bad \\\"x\\\"")));
+	TestEqual(TEXT("a message only"), FManalensClient::RefusalReason(TEXT("{ \"message\" : \"slow down\" }")), FString(TEXT("slow down")));
+	TestEqual(TEXT("at most 300 characters"), FManalensClient::RefusalReason(FString::Printf(TEXT("{\"message\":\"%s\"}"), *FString::ChrN(400, TEXT('m')))).Len(), 300);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensIsTrackingTest, "Manalens.Debug.IsTracking", ManalensTests::Flags)
+bool FManalensIsTrackingTest::RunTest(const FString& Parameters)
+{
+	// P-3042: IsTracking() of the subsystem is IsIdentityActive() (IsActive in the Unity SDK).
+	using namespace ManalensTests;
+	AddExpectedMessagePlain(TEXT("the endpoint is required"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+	{
+		FHarness H;
+		TSharedRef<FManalensClient> Client = H.Make();
+		TestFalse(TEXT("not before Init"), Client->IsIdentityActive());
+		FManalensConfig Config = H.Config();
+		Config.Endpoint.Reset();
+		TestFalse(TEXT("Init fails without an endpoint"), Client->Init(Config));
+		TestFalse(TEXT("not after a failed Init"), Client->IsIdentityActive());
+	}
+	{
+		FHarness H;
+		H.bHold = true;
+		FManalensConfig Config = H.Config();
+		Config.bConsentRequired = true;
+		TSharedRef<FManalensClient> Client = H.Start(Config);
+		TestTrue(TEXT("started"), Client->IsInitialized());
+		TestFalse(TEXT("not before consent"), Client->IsIdentityActive());
+		Client->Track(TEXT("ignored"));
+		TestEqual(TEXT("no recent events before consent"), Client->GetRecentEvents().Num(), 0);
+		Client->SetConsent(true);
+		TestTrue(TEXT("after consent"), Client->IsIdentityActive());
+		TestEqual(TEXT("the recent events after consent"), FString::Join(Names(Queued(*Client)), TEXT(",")), FString(TEXT("session_start,game_open")));
+		TestEqual(TEXT("the recent events are the queued events"), Client->GetRecentEvents().Num(), 2);
+		Client->SetConsent(false);
+		TestFalse(TEXT("not after SetConsent(false)"), Client->IsIdentityActive());
+	}
+	{
+		FHarness H;
+		TSharedRef<FManalensClient> Client = H.Start();
+		TestTrue(TEXT("without consent mode: at once"), Client->IsIdentityActive());
+	}
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

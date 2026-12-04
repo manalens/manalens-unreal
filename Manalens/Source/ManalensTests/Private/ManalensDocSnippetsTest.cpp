@@ -72,6 +72,13 @@ namespace ManalensDocSnippets
 		Manalens->SetConsent(true);
 		Manalens->SetConsent(false);
 		Manalens->Flush();
+
+		// Check that events arrive
+		UE_LOG(LogTemp, Log, TEXT("Manalens: tracking %d, last send: %s"), Manalens->IsTracking(), *Manalens->GetLastSendResult());
+		for (const FString& Json : Manalens->GetRecentEvents())
+		{
+			UE_LOG(LogTemp, Log, TEXT("%s"), *Json);
+		}
 	}
 }
 
@@ -85,6 +92,9 @@ bool FManalensDocSnippetsTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("off when the engine did not initialize it"), Off->IsActive());
 	TestEqual(TEXT("GetCrossDomainUrl returns the URL unchanged when off"), Off->GetCrossDomainUrl(TEXT("https://example.com")), FString(TEXT("https://example.com")));
 	TestTrue(TEXT("no anonymous ID when off"), Off->GetAnonymousId().IsEmpty());
+	TestFalse(TEXT("not tracking when off"), Off->IsTracking());
+	TestTrue(TEXT("no last send result when off"), Off->GetLastSendResult().IsEmpty());
+	TestEqual(TEXT("no recent events when off"), Off->GetRecentEvents().Num(), 0);
 	return true;
 }
 
