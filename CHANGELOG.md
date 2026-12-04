@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 (2026-12-04)
 
 - Check that events arrive (P-3042): three new functions on `UManalensSubsystem`, also as Blueprint nodes. They work as `Manalens.IsTracking`, `Manalens.LastSendResult`, and `Manalens.RecentEvents` in the Unity SDK.
   - `IsTracking()` (**Is Tracking**): `true` when the SDK records events. It is `false` when the SDK is off or did not start, and before consent when **Consent Required** is on. `IsActive()` does not change: it is `true` when the SDK started, also before consent.
