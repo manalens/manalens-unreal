@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 22,
-	"VersionName": "0.13.0",
+	"Version": 23,
+	"VersionName": "0.13.1",
 	"FriendlyName": "Manalens",
 	"Description": "Game analytics for Unreal Engine: launches, sessions, game events, errors, and consent. Sends events to Manalens with your Publishable key.",
 	"Category": "Analytics",
