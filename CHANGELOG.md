@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `context.screen.dpi` is now the DPI as the platform gives it, as in the Godot and Unity SDKs: the physical density on Android and iOS (`GetPhysicalScreenDensity()`) and on macOS (the main display width in points / its width in inches), and the logical DPI (the scale factor x 96) on Windows and Linux, as before. Before, every platform sent the scale factor x 96.
+- `context.screen.refresh_rate` is now the current refresh rate, as in the Godot and Unity SDKs: Windows and iOS `FPlatformMisc::GetMaxRefreshRate()` (the current display mode), Android `GetNativeDisplayRefreshRate()`, and macOS the current display mode. Before, it was the highest rate of the primary screen size. Linux has no engine call for the current rate, so it still sends the highest rate.
+
 ## 0.13.1 (2026-12-04)
 
 Found in an Android 15 emulator test (UE 5.8.4, NDK r27c).
