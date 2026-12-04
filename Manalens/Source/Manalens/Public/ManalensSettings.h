@@ -51,7 +51,7 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Build")
 	FString EditorBuild = TEXT("dev");
 
-	/** The store this build is sold on. */
+	/** The store this build is sold on. None: Steam when the plugin reads the Steam App ID from the Steam Online Subsystem. A value here wins. */
 	UPROPERTY(config, EditAnywhere, Category = "Build")
 	EManalensStorefront Storefront = EManalensStorefront::None;
 

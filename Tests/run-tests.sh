@@ -31,7 +31,8 @@ rm -rf "$HOST/Plugins/Manalens"
 mkdir -p "$HOST/Plugins"
 cp -R "$PACKAGE_DIR" "$HOST/Plugins/Manalens"
 
-export MANALENS_UNITY_FIXTURES="$SDK_DIR/../unity/Tests~/fixtures"
+# MANALENS_UNITY_FIXTURES=<dir> compares with other Unity fixtures (default: a manalens-unity clone named unity next to this repository).
+export MANALENS_UNITY_FIXTURES="${MANALENS_UNITY_FIXTURES:-$SDK_DIR/../unity/Tests~/fixtures}"
 if [ "${UPDATE_FIXTURES:-}" = "1" ]; then
   export MANALENS_WRITE_FIXTURES="$SDK_DIR/Tests/fixtures"
 fi

@@ -420,7 +420,7 @@ bool FManalensPayloadTest::RunTest(const FString& Parameters)
 	const TArray<TSharedPtr<FJsonObject>> First = H.Requests[0].Events();
 	const TArray<TSharedPtr<FJsonObject>> Second = H.Requests[1].Events();
 	TestEqual(TEXT("first request"), FString::Join(Names(First), TEXT(",")), FString(TEXT("session_start,game_open,level_start,resource,traits,identify,error,error")));
-	TestEqual(TEXT("second request"), FString::Join(Names(Second), TEXT(",")), FString(TEXT("game_crash,session_end,session_start,game_open,level_complete,session_end")));
+	TestEqual(TEXT("second request"), FString::Join(Names(Second), TEXT(",")), FString(TEXT("game_crash,session_end,session_start,game_open,game_updated,level_complete,session_end")));
 	TestEqual(TEXT("the manual error has the same fingerprint as in the Godot and Unity SDKs"), First[6]->GetObjectField(TEXT("properties"))->GetStringField(TEXT("fingerprint")), FString(TEXT("38d0e3d0139dea87")));
 	TestTrue(TEXT("integers have no fraction"), H.Requests[0].Body.Contains(TEXT("\"amount\":25,")) && H.Requests[0].Body.Contains(TEXT("\"big\":9000000000,")));
 	TestTrue(TEXT("short decimals"), H.Requests[0].Body.Contains(TEXT("\"float\":0.1,")) && H.Requests[0].Body.Contains(TEXT("\"price\":4.99,")));
@@ -696,6 +696,149 @@ bool FManalensServerBuildTest::RunTest(const FString& Parameters)
 				TestFalse(TEXT("a session ID"), Event->GetStringField(TEXT("session_id")).IsEmpty());
 			}
 		}
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensGameUpdatedTest, "Manalens.Session.GameUpdated", Flags)
+bool FManalensGameUpdatedTest::RunTest(const FString& Parameters)
+{
+	// P-2978: game_updated at launch, after game_open, when the app version or
+	// the build differs from the last launch. One launch per call, an hour apart,
+	// in the same storage folder. Returns the events of the new session and the
+	// properties of its game_updated (null when none).
+	TSharedPtr<FJsonObject> Updated;
+	auto Launch = [&Updated](FHarness& H, const FManalensConfig& Config, TFunction<void(FManalensClient&)> AfterInit = nullptr)
+	{
+		H.Time += 3600;
+		H.bHold = true;
+		TSharedRef<FManalensClient> Client = H.Start(Config);
+		if (AfterInit)
+		{
+			AfterInit(*Client);
+		}
+		Updated.Reset();
+		TArray<FString> Out;
+		for (const TSharedPtr<FJsonObject>& Event : Queued(*Client))
+		{
+			if (Client->GetSessionId().IsEmpty() || Event->GetStringField(TEXT("session_id")) != Client->GetSessionId())
+			{
+				continue;
+			}
+			Out.Add(NameOf(Event));
+			const TSharedPtr<FJsonObject>* Properties = nullptr;
+			if (NameOf(Event) == FManalensClient::GameUpdatedEvent && Event->TryGetObjectField(TEXT("properties"), Properties))
+			{
+				Updated = *Properties;
+			}
+		}
+		return FString::Join(Out, TEXT(","));
+	};
+	auto Keys = [](const TSharedPtr<FJsonObject>& Object)
+	{
+		TArray<FString> Out;
+		if (Object.IsValid())
+		{
+			for (const auto& Pair : Object->Values)
+			{
+				Out.Add(FString(*Pair.Key));
+			}
+		}
+		Out.Sort();
+		return FString::Join(Out, TEXT(","));
+	};
+	const FString Opened = TEXT("session_start,game_open");
+	const FString OpenedAndUpdated = TEXT("session_start,game_open,game_updated");
+	{
+		FHarness H;
+		FManalensConfig Config = H.Config(); // 1.4.0, build 571
+		TestEqual(TEXT("first open: no game_updated"), Launch(H, Config), Opened);
+		TestEqual(TEXT("the same version and build: no game_updated"), Launch(H, Config), Opened);
+
+		Config.AppVersion = TEXT("1.4.1");
+		Config.Build = TEXT("572");
+		TestEqual(TEXT("a new version and build: game_updated after game_open"), Launch(H, Config), OpenedAndUpdated);
+		TestEqual(TEXT("both previous values"), Keys(Updated), FString(TEXT("previous_build,previous_version")));
+		if (Updated.IsValid())
+		{
+			TestEqual(TEXT("previous_version"), Updated->GetStringField(TEXT("previous_version")), FString(TEXT("1.4.0")));
+			TestEqual(TEXT("previous_build"), Updated->GetStringField(TEXT("previous_build")), FString(TEXT("571")));
+		}
+		TestEqual(TEXT("the next launch of the same build: no game_updated"), Launch(H, Config), Opened);
+
+		Config.Build = TEXT("573");
+		TestEqual(TEXT("only the build changed: game_updated"), Launch(H, Config), OpenedAndUpdated);
+		TestEqual(TEXT("the version is sent as it was"), Updated.IsValid() ? Updated->GetStringField(TEXT("previous_version")) : FString(), FString(TEXT("1.4.1")));
+
+		Config.AppVersion.Reset();
+		TestEqual(TEXT("the version is removed: game_updated"), Launch(H, Config), OpenedAndUpdated);
+		Config.AppVersion = TEXT("1.5.0-RC");
+		TestEqual(TEXT("a version after none: game_updated"), Launch(H, Config), OpenedAndUpdated);
+		TestEqual(TEXT("an empty previous version is left out"), Keys(Updated), FString(TEXT("previous_build")));
+
+		Config.AppVersion = TEXT("1.5.0-rc");
+		TestEqual(TEXT("case counts"), Launch(H, Config), OpenedAndUpdated);
+
+		// Play in Editor: nothing sent, and the stored values stay.
+		FManalensConfig Editor = Config;
+		Editor.bPlayInEditor = true;
+		Editor.AppVersion = TEXT("9.9.9");
+		Editor.Build = TEXT("dev");
+		TestEqual(TEXT("Play in Editor with another version: no game_updated"), Launch(H, Editor), Opened);
+		TestEqual(TEXT("Play in Editor again: no game_updated"), Launch(H, Editor), Opened);
+		TestEqual(TEXT("the build after Play in Editor: no game_updated"), Launch(H, Config), Opened);
+		Config.AppVersion = TEXT("1.5.0");
+		TestEqual(TEXT("a new build after Play in Editor"), Launch(H, Config), OpenedAndUpdated);
+		TestEqual(TEXT("compared with the last launch that was not Play in Editor"), Updated.IsValid() ? Updated->GetStringField(TEXT("previous_version")) : FString(), FString(TEXT("1.5.0-rc")));
+	}
+	{
+		// Play in Editor on the first open stores nothing: the first real launch is a first open.
+		FHarness H;
+		FManalensConfig Editor = H.Config();
+		Editor.bPlayInEditor = true;
+		Editor.AppVersion = TEXT("9.9.9");
+		TestEqual(TEXT("Play in Editor first"), Launch(H, Editor), Opened);
+		TestEqual(TEXT("then the game: no game_updated"), Launch(H, H.Config()), Opened);
+		FString State;
+		FFileHelper::LoadFileToString(State, *FPaths::Combine(H.Dir, FManalensClient::StateFileName));
+		const TSharedPtr<FJsonObject> Saved = ParseObject(State);
+		FString Version;
+		FString Build;
+		TestTrue(TEXT("the state file parses"), Saved.IsValid() && Saved->TryGetStringField(FManalensClient::LastAppVersionStateKey, Version) && Saved->TryGetStringField(FManalensClient::LastBuildStateKey, Build));
+		TestEqual(TEXT("the state keeps the version of the game, not of Play in Editor"), Version, FString(TEXT("1.4.0")));
+		TestEqual(TEXT("the state keeps the build"), Build, FString(TEXT("571")));
+	}
+	{
+		// A dedicated server without Track Server Builds sends no game_updated, as no game_open.
+		FHarness H;
+		FManalensConfig Server = H.Config();
+		Server.bServerBuild = true;
+		Launch(H, Server);
+		Server.Build = TEXT("572");
+		TestEqual(TEXT("quiet server: no game_updated"), Launch(H, Server), FString());
+		Server.bTrackServerBuilds = true;
+		Server.Build = TEXT("573");
+		TestEqual(TEXT("Track Server Builds: game_updated"), Launch(H, Server), OpenedAndUpdated);
+	}
+	{
+		// Nothing before consent; the first launch after consent is a first open.
+		FHarness H;
+		FManalensConfig Config = H.Config();
+		Config.bConsentRequired = true;
+		TestEqual(TEXT("no consent: nothing"), Launch(H, Config), FString());
+		Config.Build = TEXT("572");
+		TestEqual(TEXT("still no consent: nothing"), Launch(H, Config), FString());
+		Config.Build = TEXT("573");
+		TestEqual(TEXT("consent: a first open, no game_updated"), Launch(H, Config, [](FManalensClient& Client) { Client.SetConsent(true); }), Opened);
+		Config.Build = TEXT("574");
+		TestEqual(TEXT("the next build after consent: game_updated"), Launch(H, Config), OpenedAndUpdated);
+		TestEqual(TEXT("previous_build"), Updated.IsValid() ? Updated->GetStringField(TEXT("previous_build")) : FString(), FString(TEXT("573")));
+		Config.Build = TEXT("575");
+		TestEqual(TEXT("withdrawn: nothing"), Launch(H, Config, [](FManalensClient& Client) { Client.SetConsent(false); }), FString());
+		Config.Build = TEXT("576");
+		TestEqual(TEXT("consent again: a first open, no game_updated"), Launch(H, Config, [](FManalensClient& Client) { Client.SetConsent(true); }), Opened);
 	}
 	return true;
 }
@@ -2286,6 +2429,109 @@ bool FManalensStoreAppIdTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("empty"), FManalensClient::IsStoreAppId(FString()));
 	TestFalse(TEXT("11 digits"), FManalensClient::IsStoreAppId(TEXT("12345678901")));
 	TestFalse(TEXT("a full-width digit"), FManalensClient::IsStoreAppId(TEXT("\uFF11")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensStorefrontSteamTest, "Manalens.Context.StorefrontFromSteam", Flags)
+bool FManalensStorefrontSteamTest::RunTest(const FString& Parameters)
+{
+	// P-2978: with no Storefront set, the Steam App ID that the plugin reads from
+	// the Steam Online Subsystem sets the storefront steam. A storefront that the
+	// developer set wins.
+	AddExpectedMessagePlain(TEXT("not 1 to 10 digits; not sent"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	auto Storefronts = [](const FManalensClient& Client)
+	{
+		TArray<FString> Out;
+		for (const TSharedPtr<FJsonObject>& Event : Queued(Client))
+		{
+			FString Value;
+			Event->GetObjectField(TEXT("context"))->GetObjectField(TEXT("app"))->TryGetStringField(TEXT("storefront"), Value);
+			Out.Add(Value);
+		}
+		return Out;
+	};
+	auto Distinct = [](const TArray<FString>& Values)
+	{
+		TArray<FString> Out;
+		for (const FString& Value : Values)
+		{
+			Out.AddUnique(Value);
+		}
+		return Out;
+	};
+	auto Launch = [](FHarness& H, const FString& Storefront, const FString& StoreAppId, TFunction<FString()> Store)
+	{
+		H.bHold = true;
+		TSharedRef<FManalensClient> Client = H.Make();
+		Client->ReadStoreAppId = MoveTemp(Store);
+		FManalensConfig Config = H.Config();
+		Config.Storefront = Storefront;
+		Config.StoreAppId = StoreAppId;
+		Client->Init(Config);
+		Client->Track(TEXT("level_start"));
+		return Client;
+	};
+	const TArray<FString> None = { FString() };
+	const TArray<FString> Steam = { FString(TEXT("steam")) };
+	{
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), FString(), []() { return FString(TEXT("480")); });
+		TestTrue(TEXT("game_open is queued"), Names(Queued(*Client)).Contains(TEXT("game_open")));
+		TestEqual(TEXT("no Storefront, the Steam App ID: steam on every event"), Distinct(Storefronts(*Client)), Steam);
+	}
+	for (const TCHAR* Set : { TEXT("itch"), TEXT("epic"), TEXT("other") })
+	{
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, Set, FString(), []() { return FString(TEXT("480")); });
+		TestEqual(FString::Printf(TEXT("Storefront %s wins"), Set), Distinct(Storefronts(*Client)), TArray<FString>{ FString(Set) });
+		TestEqual(TEXT("the App ID is still sent"), Client->GetStoreAppId(), FString(TEXT("480")));
+	}
+	{
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), FString(), nullptr);
+		TestEqual(TEXT("no Steam: no storefront"), Distinct(Storefronts(*Client)), None);
+	}
+	{
+		// The Store App ID option: Steam is still read for the storefront, and the option stays the App ID.
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), TEXT("1234560"), []() { return FString(TEXT("480")); });
+		TestEqual(TEXT("the option and Steam: steam"), Distinct(Storefronts(*Client)), Steam);
+		TestEqual(TEXT("the option is still the App ID"), Client->GetStoreAppId(), FString(TEXT("1234560")));
+	}
+	{
+		// The Store App ID option without Steam: no storefront.
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), TEXT("1234560"), nullptr);
+		TestEqual(TEXT("the option without Steam: no storefront"), Distinct(Storefronts(*Client)), None);
+	}
+	{
+		// Storefront and Store App ID both set: Steam is not read.
+		FHarness H;
+		int32 Reads = 0;
+		TSharedRef<FManalensClient> Client = Launch(H, TEXT("itch"), TEXT("1234560"), [&Reads]() { ++Reads; return FString(TEXT("480")); });
+		TestEqual(TEXT("both set: Steam is not read"), Reads, 0);
+		TestEqual(TEXT("both set: the storefront"), Distinct(Storefronts(*Client)), TArray<FString>{ FString(TEXT("itch")) });
+	}
+	{
+		FHarness H;
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), FString(), []() { return FString(TEXT("app-480")); });
+		TestEqual(TEXT("an App ID that is not digits: no storefront"), Distinct(Storefronts(*Client)), None);
+	}
+	{
+		// Steam starts after the plugin: the events after the read have steam.
+		FHarness H;
+		FString Value = TEXT("0");
+		TSharedRef<FManalensClient> Client = Launch(H, FString(), FString(), [&Value]() { return Value; });
+		const int32 Before = Client->GetQueueSize();
+		TestEqual(TEXT("no storefront before Steam starts"), Distinct(Storefronts(*Client)), None);
+		Value = TEXT("480");
+		H.Time += FManalensClient::StoreAppIdRetrySeconds;
+		Client->Update();
+		Client->Track(TEXT("level_end"));
+		const TArray<FString> All = Storefronts(*Client);
+		TestEqual(TEXT("the event after the read has steam"), All.Last(), FString(TEXT("steam")));
+		TestEqual(TEXT("the earlier events are unchanged"), Distinct(TArray<FString>(All.GetData(), Before)), None);
+	}
 	return true;
 }
 

@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 24,
-	"VersionName": "0.13.2",
+	"Version": 25,
+	"VersionName": "0.14.0",
 	"FriendlyName": "Manalens",
 	"Description": "Game analytics for Unreal Engine: launches, sessions, game events, errors, and consent. Sends events to Manalens with your Publishable key.",
 	"Category": "Analytics",
@@ -23,7 +23,7 @@
 			"Name": "Manalens",
 			"Type": "Runtime",
 			"LoadingPhase": "Default",
-			"PlatformAllowList": [ "Win64", "Mac", "Linux", "LinuxArm64", "Android", "IOS" ]
+			"PlatformDenyList": [ "TVOS", "VisionOS" ]
 		},
 		{
 			"Name": "ManalensTests",

@@ -277,7 +277,9 @@ bool FManalensClient::Init(const FManalensConfig& InConfig)
 		UE_LOG(LogManalens, Warning, TEXT("Manalens: the store app ID must be 1 to %d digits (a Steam App ID); ignored"), StoreAppIdMaxLength);
 		StoreAppId.Reset();
 	}
-	StoreAppIdReadsLeft = StoreAppId.IsEmpty() && ReadStoreAppId ? StoreAppIdReads : 0;
+	// Steam is read for the App ID when the option is empty, and for the storefront
+	// (steam, P-2978) when no Storefront is set, also when the option is set.
+	StoreAppIdReadsLeft = ReadStoreAppId && (StoreAppId.IsEmpty() || Config.Storefront.IsEmpty()) ? StoreAppIdReads : 0;
 	NextStoreAppIdAt = 0.0;
 	UpdateStoreAppId();
 	if (Config.Locale.IsEmpty())
@@ -1046,7 +1048,7 @@ void FManalensClient::SetConsent(bool bGranted)
 	AnonymousId.Reset();
 	UserId.Reset();
 	SessionId.Reset();
-	for (const TCHAR* Field : { TEXT("anonymous_id"), TEXT("user_id"), TEXT("first_open_at"), TEXT("session") })
+	for (const TCHAR* Field : { TEXT("anonymous_id"), TEXT("user_id"), TEXT("first_open_at"), TEXT("session"), LastAppVersionStateKey, LastBuildStateKey })
 	{
 		State->RemoveField(Field);
 	}
@@ -1285,7 +1287,17 @@ void FManalensClient::UpdateStoreAppId()
 	StoreAppIdReadsLeft = 0;
 	if (IsStoreAppId(Value))
 	{
-		StoreAppId = Value;
+		// The Store App ID option wins over the value from Steam.
+		if (StoreAppId.IsEmpty())
+		{
+			StoreAppId = Value;
+		}
+		// The App ID came from Steam, so the build runs on Steam (P-2978). A
+		// storefront that the developer set wins.
+		if (Config.Storefront.IsEmpty())
+		{
+			Config.Storefront = TEXT("steam");
+		}
 	}
 	else
 	{
@@ -1579,6 +1591,7 @@ void FManalensClient::StartIdentity()
 	{
 		Enqueue(TEXT("track"), TEXT("game_open"), Open);
 	}
+	UpdateStoredVersion(bFirstOpen);
 	SaveState();
 	// Write game_open (the install signal) and game_crash to disk before
 	// any send: a process killed before the next save would lose them.
@@ -1597,6 +1610,39 @@ void FManalensClient::StartIdentity()
 	}
 	// Sent on the next Update(), so events of the first frame share the request.
 	bFlushRequested = true;
+}
+
+void FManalensClient::UpdateStoredVersion(bool bFirstOpen)
+{
+	// game_updated (P-2978). A Play in Editor run is not a release of the game:
+	// it sends nothing and keeps the values of the last real launch.
+	if (Config.bPlayInEditor)
+	{
+		return;
+	}
+	FString PreviousVersion;
+	FString PreviousBuild;
+	State->TryGetStringField(LastAppVersionStateKey, PreviousVersion);
+	State->TryGetStringField(LastBuildStateKey, PreviousBuild);
+	// Only after an earlier launch stored a value, never on the first open, and
+	// not on a quiet server (as game_open). The values are labels, so case counts.
+	const bool bStored = !PreviousVersion.IsEmpty() || !PreviousBuild.IsEmpty();
+	const bool bChanged = !PreviousVersion.Equals(Config.AppVersion, ESearchCase::CaseSensitive) || !PreviousBuild.Equals(Config.Build, ESearchCase::CaseSensitive);
+	if (!bFirstOpen && !bServerQuiet && bStored && bChanged)
+	{
+		TSharedPtr<FJsonObject> Updated = MakeShared<FJsonObject>();
+		if (!PreviousVersion.IsEmpty())
+		{
+			Updated->SetStringField(TEXT("previous_version"), PreviousVersion);
+		}
+		if (!PreviousBuild.IsEmpty())
+		{
+			Updated->SetStringField(TEXT("previous_build"), PreviousBuild);
+		}
+		Enqueue(TEXT("track"), GameUpdatedEvent, Updated);
+	}
+	State->SetStringField(LastAppVersionStateKey, Config.AppVersion);
+	State->SetStringField(LastBuildStateKey, Config.Build);
 }
 
 void FManalensClient::StartSession(double At)

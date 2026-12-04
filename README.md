@@ -1,8 +1,10 @@
 # Manalens for Unreal Engine
 
-Game analytics for Unreal Engine 5, as a C++ plugin with Blueprint nodes. The plugin sends sessions, `game_open`, your game events, and errors to [Manalens](https://manalens.dev) with your project Publishable key. It keeps an offline queue on disk and has a consent mode.
+Game analytics for Unreal Engine 5, as a C++ plugin with Blueprint nodes. The plugin sends sessions, `game_open`, `game_updated`, your game events, and errors to [Manalens](https://manalens.dev) with your project Publishable key. It keeps an offline queue on disk and has a consent mode.
 
 It uses only engine modules (Core, CoreUObject, Engine, HTTP, Json, and DeveloperSettings) and supports Windows, macOS, Linux, Android, and iOS.
+
+Console targets (PlayStation 5, Xbox Series X|S, Xbox One, Nintendo Switch, and Switch 2) can build the plugin: the `Manalens` module excludes only tvOS and visionOS. The console targets are not tested on console hardware or certified. The plugin names the console in `context.app.platform` (`ps5`, `xbox_series`, `xbox_one`, `switch`, or `switch2`) when the platform extension defines its `PLATFORM_*` macro; else set **Platform** in the platform's own Game.ini.
 
 ## Install
 
@@ -15,6 +17,10 @@ If you write the settings into `Config/DefaultGame.ini` by hand, put the URL in 
 The engine starts the SDK with the game instance. It also sends from Play in Editor, so you can watch your events in Activity and Live View while you play. Dev and live data go to the same project. Play in Editor runs send **Editor Build** (default `dev`) in place of **Build**, so you can filter them out. To tell other test builds apart, set **Build** (for example `dev`) and filter by it. To send nothing from the editor, turn off **Enabled In Editor**.
 
 When the game quits normally (window close, Cmd+Q, the `Quit` command, or SIGINT or SIGTERM, which the engine turns into a normal quit), the plugin ends the session and sends `session_end` and the rest of the queue before the game exits. It waits at most **Quit Timeout Seconds** (Project Settings > Plugins > Manalens > Advanced, default 2 s, 0 to 10). Events it cannot send in that time, or with no network, stay on disk and go out at the next launch. Without consent nothing is sent.
+
+## Game updates
+
+At launch, after consent, the plugin sends `game_open`. When the app version or the build differs from the last launch, it then sends `game_updated` with `previous_version` and `previous_build` (the values of the last launch; an empty value is left out). The first launch of an install sends no `game_updated`. The plugin keeps the app version and the build of the last launch in its state file. A dedicated server sends no `game_updated`, as no `game_open`, unless **Track Server Builds** is on. Play in Editor runs send no `game_updated` and do not change the stored values, so a session in the editor does not count as an update.
 
 ## Track events
 
@@ -114,6 +120,7 @@ Every event has `context.app.store_app_id`, the Steam App ID of the running buil
 - If Steam starts after the plugin, the plugin reads again every 10 seconds, for about one minute. Events before that have no key. The plugin reads only the App ID from Steam.
 - To set it yourself, set **Store App ID** in Project Settings > Plugins > Manalens > Build (`StoreAppId="1234560"` in `[/Script/Manalens.ManalensSettings]`). Your value wins. Only 1 to 10 digits are sent; another value is ignored with a warning.
 - Without a value and without the Steam Online Subsystem, there is no key.
+- When **Storefront** is not set and the plugin reads the App ID from the Steam Online Subsystem, events from then on have `context.app.storefront` = `steam`. A **Storefront** that you set wins. The plugin also reads Steam for the storefront when you set **Store App ID**, and also when Steam starts after the plugin.
 
 ## Device details
 
@@ -237,7 +244,7 @@ gh attestation verify manalens-unreal-<version>.zip --repo manalens/manalens-unr
 UE_ROOT="/Users/Shared/Epic Games/UE_5.8" Tests/run-tests.sh
 ```
 
-The script builds the plugin, copies it into `HostProject/Plugins`, and runs `Automation RunTests Manalens` with `UnrealEditor-Cmd`. Set `UPDATE_FIXTURES=1` to write the request bodies to `Tests/fixtures`.
+The script builds the plugin, copies it into `HostProject/Plugins`, and runs `Automation RunTests Manalens` with `UnrealEditor-Cmd`. Set `UPDATE_FIXTURES=1` to write the request bodies to `Tests/fixtures`. The test `Manalens.Payload.MatchesUnityFixtures` compares the requests with the Unity SDK fixtures in `../unity/Tests~/fixtures` (a manalens-unity clone named `unity` next to this repository); set `MANALENS_UNITY_FIXTURES=<dir>` to use other fixtures.
 
 To change the SDK, see [CONTRIBUTING.md](CONTRIBUTING.md): the test setup, how to release, and the commit rules.
 

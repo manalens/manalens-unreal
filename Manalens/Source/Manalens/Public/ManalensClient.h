@@ -65,7 +65,11 @@ struct MANALENS_API FManalensConfig
 	FString ApiEndpoint;
 	FString AppVersion;
 	FString Build;
-	/** steam, itch, epic, gog, app_store, play, psn, xbox, nintendo, other, or empty. */
+	/**
+	 * steam, itch, epic, gog, app_store, play, psn, xbox, nintendo, other, or
+	 * empty. Empty: steam when ReadStoreAppId gives the Steam App ID (P-2978).
+	 * A value here wins.
+	 */
 	FString Storefront;
 	/**
 	 * The store's app ID of this build (P-2905): 1 to 10 digits, for example the
@@ -99,6 +103,12 @@ struct MANALENS_API FManalensConfig
 	FString Locale;
 	/** Minutes from UTC (480 for UTC+8). MAX_int32: read the system clock. Out of -720 to 840: not sent. */
 	int32 UtcOffsetMinutes = MAX_int32;
+	/**
+	 * true in a Play in Editor run (UManalensSubsystem: GIsEditor). Such a run
+	 * sends no game_updated and does not change the stored app version and
+	 * build, so an editor session does not count as an update.
+	 */
+	bool bPlayInEditor = false;
 	/** true in a dedicated server (UManalensSubsystem: IsRunningDedicatedServer()). */
 	bool bServerBuild = false;
 	/**
@@ -199,7 +209,7 @@ class MANALENS_API FManalensClient
 {
 public:
 	static constexpr const TCHAR* LibraryName = TEXT("Manalens Unreal SDK");
-	static constexpr const TCHAR* LibraryVersion = TEXT("0.13.2");
+	static constexpr const TCHAR* LibraryVersion = TEXT("0.14.0");
 	/** The source of an error: a Track Error call, or an automatic capture. */
 	static constexpr const TCHAR* SourceManual = TEXT("manual");
 	static constexpr const TCHAR* SourceAuto = TEXT("auto");
@@ -222,6 +232,14 @@ public:
 	/** Android install referrer (P-3032): the event, and its key in the state file ("sent" or "unavailable": never asked again). */
 	static constexpr const TCHAR* InstallReferrerEvent = TEXT("install_referrer");
 	static constexpr const TCHAR* InstallReferrerStateKey = TEXT("install_referrer");
+	/**
+	 * game_updated (P-2978): sent at launch, after game_open, when the app version
+	 * or the build differs from the stored values of the last launch. The state
+	 * file keeps the values of the last launch under these keys.
+	 */
+	static constexpr const TCHAR* GameUpdatedEvent = TEXT("game_updated");
+	static constexpr const TCHAR* LastAppVersionStateKey = TEXT("last_app_version");
+	static constexpr const TCHAR* LastBuildStateKey = TEXT("last_build");
 	static constexpr const TCHAR* QueueFileName = TEXT("manalens_queue.txt");
 	static constexpr const TCHAR* OptOutFileName = TEXT("manalens_optout");
 	/**
@@ -560,6 +578,7 @@ private:
 	// FManalensConfig::StoreAppId (the Store App ID setting).
 	friend class UManalensSubsystem;
 	friend class FManalensStoreAppIdTest;
+	friend class FManalensStorefrontSteamTest;
 	/** context.app.store_app_id: at most this many digits. */
 	static constexpr int32 StoreAppIdMaxLength = 10;
 	/** ReadStoreAppId: Steam may start after the plugin, so the client reads again every StoreAppIdRetrySeconds, at most this many reads in all. */
@@ -567,11 +586,14 @@ private:
 	static constexpr double StoreAppIdRetrySeconds = 10.0;
 	/**
 	 * The store's app ID of the running build (P-2905), or empty or "0" when the
-	 * store API is not started yet. Used only when Config.StoreAppId is empty.
+	 * store API is not started yet. Used for the App ID when Config.StoreAppId is
+	 * empty, and for the storefront when Config.Storefront is empty.
 	 * Init() calls it, and Update() again every StoreAppIdRetrySeconds until it
 	 * gives a value, at most StoreAppIdReads calls in all. UManalensSubsystem
 	 * sets it to IOnlineSubsystem::GetAppId() of the Steam Online Subsystem
-	 * (SteamUtils()->GetAppID()). Empty function: no store API.
+	 * (SteamUtils()->GetAppID()). Empty function: no store API. The value is a
+	 * Steam App ID: when it gives a valid value and Config.Storefront is empty,
+	 * the storefront becomes steam (P-2978), also when Config.StoreAppId is set.
 	 */
 	TFunction<FString()> ReadStoreAppId;
 	/** context.app.store_app_id: Config.StoreAppId, or the value of ReadStoreAppId. Empty: not sent. */
@@ -588,6 +610,8 @@ private:
 
 	bool IdentityAllowed() const;
 	void StartIdentity();
+	/** At launch, after game_open: send game_updated when the app version or build changed, then store them (P-2978). */
+	void UpdateStoredVersion(bool bFirstOpen);
 	void StartSession(double At);
 	void EndSession(double At);
 	void Touch();

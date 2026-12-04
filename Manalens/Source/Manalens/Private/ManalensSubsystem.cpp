@@ -130,6 +130,8 @@ void UManalensSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Config.bDebug = Settings->bDebug;
 	// A dedicated server keeps Track() and Identify(), without the client events.
 	Config.bServerBuild = IsRunningDedicatedServer();
+	// Play in Editor: no game_updated, and the stored app version and build stay as they are.
+	Config.bPlayInEditor = GIsEditor;
 	Config.bTrackServerBuilds = Settings->bTrackServerBuilds;
 	Config.FlushIntervalSeconds = Settings->FlushIntervalSeconds;
 	Config.FlushAt = Settings->FlushAt;
