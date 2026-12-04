@@ -2,6 +2,9 @@
 
 #include "ManalensClient.h"
 #include "ManalensAndroid.h"
+#if PLATFORM_MAC
+#include <CoreGraphics/CoreGraphics.h>
+#endif
 
 #include "CoreGlobals.h"
 #include "GenericPlatform/GenericApplication.h"
@@ -1771,12 +1774,31 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 		Out.ScreenHeight = Metrics.PrimaryDisplayHeight;
 		if (Out.ScreenWidth > 0 && Out.ScreenHeight > 0)
 		{
+			// The DPI as the platform gives it, as in the Godot and Unity SDKs: the
+			// physical density on Android, iOS, and macOS, and the logical DPI (the
+			// scale factor x 96) on Windows and Linux.
+#if PLATFORM_ANDROID || PLATFORM_IOS
+			int32 Density = 0;
+			if (FPlatformApplicationMisc::GetPhysicalScreenDensity(Density) != EScreenPhysicalAccuracy::Unknown && Density > 0)
+			{
+				Out.Dpi = Density;
+			}
+#elif PLATFORM_MAC
+			const CGDirectDisplayID MainDisplay = CGMainDisplayID();
+			const CGSize SizeMm = CGDisplayScreenSize(MainDisplay);
+			const size_t WidthPoints = CGDisplayPixelsWide(MainDisplay);
+			if (SizeMm.width > 0.0 && WidthPoints > 0)
+			{
+				Out.Dpi = FMath::RoundToInt(static_cast<double>(WidthPoints) * 25.4 / SizeMm.width);
+			}
+#else
 			// The primary display starts at the origin of the desktop: its center is on it.
 			const float Scale = FPlatformApplicationMisc::GetDPIScaleFactorAtPoint(Out.ScreenWidth / 2.0f, Out.ScreenHeight / 2.0f);
 			if (Scale > 0.0f && FMath::IsFinite(Scale))
 			{
 				Out.Dpi = FMath::RoundToInt(Scale * 96.0f);
 			}
+#endif
 		}
 	}
 	// The RHI values: only with a real RHI. GDynamicRHI is null on a dedicated
@@ -1800,7 +1822,25 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 		}
 		if (bDisplay && Out.ScreenWidth > 0 && Out.ScreenHeight > 0)
 		{
-			// The highest refresh rate of the primary screen size.
+			// The current refresh rate of the primary screen, as in the Godot and
+			// Unity SDKs. Linux has no engine call for it: there the SDK sends the
+			// highest refresh rate of the primary screen size.
+#if PLATFORM_WINDOWS || PLATFORM_IOS
+			// Windows: the current display mode (EnumDisplaySettings, at least 60).
+			// iOS: the screen's maximumFramesPerSecond.
+			Out.RefreshRate = static_cast<double>(FPlatformMisc::GetMaxRefreshRate());
+#elif PLATFORM_ANDROID
+			Out.RefreshRate = static_cast<double>(FAndroidMisc::GetNativeDisplayRefreshRate());
+#elif PLATFORM_MAC
+			if (CGDisplayModeRef Mode = CGDisplayCopyDisplayMode(CGMainDisplayID()))
+			{
+				Out.RefreshRate = CGDisplayModeGetRefreshRate(Mode);
+				CGDisplayModeRelease(Mode);
+			}
+#endif
+		}
+		if (bDisplay && Out.RefreshRate <= 0.0 && Out.ScreenWidth > 0 && Out.ScreenHeight > 0)
+		{
 			FScreenResolutionArray Resolutions;
 			if (RHIGetAvailableResolutions(Resolutions, false))
 			{
