@@ -4,7 +4,7 @@ Game analytics for Unreal Engine 5, as a C++ plugin with Blueprint nodes. The pl
 
 It uses only engine modules (Core, CoreUObject, Engine, HTTP, Json, and DeveloperSettings) and supports Windows, macOS, Linux, Android, and iOS.
 
-Console targets (PlayStation 5, Xbox Series X|S, Xbox One, Nintendo Switch, and Switch 2) can build the plugin: the `Manalens` module excludes only tvOS and visionOS. The console targets are not tested on console hardware or certified. The plugin names the console in `context.app.platform` (`ps5`, `xbox_series`, `xbox_one`, `switch`, or `switch2`) when the platform extension defines its `PLATFORM_*` macro; else set **Platform** in the platform's own Game.ini.
+Console targets (PlayStation 5, Xbox Series X|S, Xbox One, Nintendo Switch, and Switch 2) can build the plugin: the `Manalens` module excludes only tvOS and visionOS. The plugin names the console in `context.app.platform` (`ps5`, `xbox_series`, `xbox_one`, `switch`, or `switch2`) when the platform extension defines its `PLATFORM_*` macro; else set **Platform** in the platform's own Game.ini.
 
 ## Install
 
