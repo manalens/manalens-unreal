@@ -209,7 +209,7 @@ class MANALENS_API FManalensClient
 {
 public:
 	static constexpr const TCHAR* LibraryName = TEXT("Manalens Unreal SDK");
-	static constexpr const TCHAR* LibraryVersion = TEXT("0.15.0");
+	static constexpr const TCHAR* LibraryVersion = TEXT("0.16.0");
 	/** The source of an error: a Track Error call, or an automatic capture. */
 	static constexpr const TCHAR* SourceManual = TEXT("manual");
 	static constexpr const TCHAR* SourceAuto = TEXT("auto");
@@ -473,7 +473,7 @@ public:
 	 * player. Keeps the query and the fragment, and replaces a mn_aid that is already there.
 	 * Before consent, or without an anonymous ID, the URL is unchanged.
 	 */
-	FString GetCrossDomainUrl(const FString& Url) const;
+	FString GetCrossDomainUrl(const FString& Url);
 	/** Change the collector URL. */
 	void SetEndpoint(const FString& InEndpoint);
 	/** Runs one check of the hang watchdog now (tests; the subsystem runs it on a thread). */
@@ -703,6 +703,16 @@ private:
 	bool bFocused = true;
 	TSharedPtr<FJsonObject> State;
 	TArray<FQueueEntry> Queue;
+	/** Calls of GetCrossDomainUrl in this time share one link code and one event. */
+	static constexpr double LinkCodeReuseSeconds = 60.0;
+	/**
+	 * The link code of a cross-domain link: a UUID of version 8, so the server can tell it from an
+	 * anonymous ID (version 4). Empty when the alias event is not recorded.
+	 */
+	FString CrossDomainCode();
+	FString LinkCode;
+	FString LinkCodeOwner;
+	double LinkCodeAt = 0.0;
 	FString AnonymousId;
 	FString UserId;
 	FString SessionId;

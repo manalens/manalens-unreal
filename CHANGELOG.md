@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.0 (2026-12-22)
+
+- Cross-domain links have a new code for each link: `GetCrossDomainUrl()` now puts a random link code (a UUID, version 8) in `mn_aid`, not the anonymous ID. The SDK sends one `alias` event with `link_id`, so Manalens knows that the code belongs to this game install. Only the first browser that opens a link joins the player, so a shared link no longer joins other players. The anonymous ID is no longer in the URL.
+  - Calls in the same 60 seconds return the same code and send one event. Call the function when the player clicks.
+  - When the event is not recorded (for example, `BeforeSend` drops it), the URL is returned unchanged.
+  - Your website needs no change.
+- `FManalensClient::GetCrossDomainUrl()` is no longer `const`. The Blueprint node does not change.
+- Tests: `Manalens.Identity.GetCrossDomainUrlAndReset` checks the code, the event, the reuse, and `Reset()`.
+
 ## 0.15.0 (2026-12-04)
 
 - Check that events arrive (P-3042): three new functions on `UManalensSubsystem`, also as Blueprint nodes. They work as `Manalens.IsTracking`, `Manalens.LastSendResult`, and `Manalens.RecentEvents` in the Unity SDK.

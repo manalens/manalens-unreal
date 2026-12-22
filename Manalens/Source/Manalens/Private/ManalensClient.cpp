@@ -1449,9 +1449,14 @@ void FManalensClient::FinishShutdown()
 	SaveQueue();
 }
 
-FString FManalensClient::GetCrossDomainUrl(const FString& InUrl) const
+FString FManalensClient::GetCrossDomainUrl(const FString& InUrl)
 {
 	if (!bIdentityActive || AnonymousId.IsEmpty())
+	{
+		return InUrl;
+	}
+	const FString Code = CrossDomainCode();
+	if (Code.IsEmpty())
 	{
 		return InUrl;
 	}
@@ -1479,8 +1484,30 @@ FString FManalensClient::GetCrossDomainUrl(const FString& InUrl) const
 		const FString Key = Param.FindChar(TEXT('='), EqualsAt) ? Param.Left(EqualsAt) : Param;
 		return Key.Equals(CrossDomainParam, ESearchCase::CaseSensitive);
 	});
-	Params.Add(FString::Printf(TEXT("%s=%s"), CrossDomainParam, *FGenericPlatformHttp::UrlEncode(AnonymousId)));
+	Params.Add(FString::Printf(TEXT("%s=%s"), CrossDomainParam, *Code));
 	return Base + TEXT("?") + FString::Join(Params, TEXT("&")) + Fragment;
+}
+
+FString FManalensClient::CrossDomainCode()
+{
+	const double At = Now();
+	if (!LinkCode.IsEmpty() && LinkCodeOwner == AnonymousId && At >= LinkCodeAt && At - LinkCodeAt < LinkCodeReuseSeconds)
+	{
+		return LinkCode;
+	}
+	FString Code = NewId();
+	Code[14] = TEXT('8');
+	const TSharedRef<FJsonObject> Properties = MakeShared<FJsonObject>();
+	Properties->SetStringField(TEXT("link_id"), Code);
+	Touch();
+	if (!Enqueue(TEXT("track"), TEXT("alias"), Properties))
+	{
+		return FString();
+	}
+	LinkCode = Code;
+	LinkCodeOwner = AnonymousId;
+	LinkCodeAt = At;
+	return Code;
 }
 
 TArray<FString> FManalensClient::GetQueuedEvents() const

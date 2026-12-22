@@ -1506,8 +1506,13 @@ bool FManalensIdentityTest::RunTest(const FString& Parameters)
 	H.bHold = true;
 	H.bSequentialIds = false;
 	TSharedRef<FManalensClient> Client = H.Start();
-	const FString Id = Client->GetAnonymousId();
+	const FString OwnId = Client->GetAnonymousId();
 	const auto Url = [&Client](const TCHAR* In) { return Client->GetCrossDomainUrl(In); };
+	const int32 Before = Client->GetQueueSize();
+	const FString Id = Url(TEXT("https://example.com/")).RightChop(FString(TEXT("https://example.com/?mn_aid=")).Len());
+	TestTrue(TEXT("the link code is a version 8 UUID"), Id.Len() == 36 && Id[14] == TEXT('8') && Id != OwnId);
+	TestEqual(TEXT("one event for a code"), Client->GetQueueSize(), Before + 1);
+	TestTrue(TEXT("the alias event has the code and the anonymous ID"), Client->GetRecentEvents().Last().Contains(TEXT("\"event\":\"alias\"")) && Client->GetRecentEvents().Last().Contains(Id) && Client->GetRecentEvents().Last().Contains(OwnId));
 	TestEqual(TEXT("adds mn_aid to a plain URL"), Url(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mn_aid=%s"), *Id));
 	TestEqual(TEXT("keeps the query"), Url(TEXT("https://example.com/wiki?a=1&b=two")), FString::Printf(TEXT("https://example.com/wiki?a=1&b=two&mn_aid=%s"), *Id));
 	TestEqual(TEXT("keeps the fragment"), Url(TEXT("https://example.com/wiki#top")), FString::Printf(TEXT("https://example.com/wiki?mn_aid=%s#top"), *Id));
@@ -1515,19 +1520,29 @@ bool FManalensIdentityTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("replaces a mn_aid that is already there"), Url(TEXT("https://example.com/?mn_aid=old&a=1&mn_aid=older#top")), FString::Printf(TEXT("https://example.com/?a=1&mn_aid=%s#top"), *Id));
 	TestEqual(TEXT("keeps a parameter whose name only starts with mn_aid"), Url(TEXT("https://example.com/?mn_aid_x=1")), FString::Printf(TEXT("https://example.com/?mn_aid_x=1&mn_aid=%s"), *Id));
 	TestEqual(TEXT("an empty query gets only mn_aid"), Url(TEXT("https://example.com/?")), FString::Printf(TEXT("https://example.com/?mn_aid=%s"), *Id));
-	TestEqual(TEXT("the value is only the anonymous ID"), Url(TEXT("https://example.com/")), FString::Printf(TEXT("https://example.com/?mn_aid=%s"), *Id));
+	TestEqual(TEXT("the value is only the link code"), Url(TEXT("https://example.com/")), FString::Printf(TEXT("https://example.com/?mn_aid=%s"), *Id));
+	TestEqual(TEXT("links in the same 60 seconds share one event"), Client->GetQueueSize(), Before + 1);
+	H.Time += 60;
+	const FString Last = Url(TEXT("https://example.com/wiki"));
+	TestFalse(TEXT("a link after 60 seconds has a new code"), Last.Contains(Id));
+	TestEqual(TEXT("a new code has its own event"), Client->GetQueueSize(), Before + 2);
 
 	Client->Identify(TEXT("player_42"), Object({ { TEXT("plan"), Str(TEXT("supporter")) } }));
 	TestEqual(TEXT("user ID"), Client->GetUserId(), FString(TEXT("player_42")));
 	const FString Session = Client->GetSessionId();
 	Client->Reset();
 	TestTrue(TEXT("Reset clears the user ID"), Client->GetUserId().IsEmpty());
-	TestNotEqual(TEXT("Reset makes a new anonymous ID"), Client->GetAnonymousId(), Id);
+	TestNotEqual(TEXT("Reset makes a new anonymous ID"), Client->GetAnonymousId(), OwnId);
 	TestNotEqual(TEXT("Reset starts a new session"), Client->GetSessionId(), Session);
-	TestEqual(TEXT("after Reset the URL has the new anonymous ID"), Url(TEXT("https://example.com/wiki")), FString::Printf(TEXT("https://example.com/wiki?mn_aid=%s"), *Client->GetAnonymousId()));
+	const FString AfterReset = Url(TEXT("https://example.com/wiki"));
+	TestTrue(TEXT("after Reset the URL has a new code"), AfterReset.Contains(TEXT("?mn_aid=")) && AfterReset != Last);
+	TestTrue(TEXT("the new code belongs to the new anonymous ID"), Client->GetRecentEvents().Last().Contains(Client->GetAnonymousId()));
+	Client->BeforeSend = [](TSharedPtr<FJsonObject>) { return TSharedPtr<FJsonObject>(); };
+	H.Time += 60;
+	TestEqual(TEXT("a dropped alias event leaves the URL unchanged"), Url(TEXT("https://example.com/wiki")), FString(TEXT("https://example.com/wiki")));
 	const TArray<TSharedPtr<FJsonObject>> Events = Queued(*Client);
-	TestEqual(TEXT("events"), FString::Join(Names(Events), TEXT(",")), FString(TEXT("session_start,game_open,identify,session_end,session_start")));
-	TestEqual(TEXT("identify carries the traits"), Events[2]->GetObjectField(TEXT("traits"))->GetStringField(TEXT("plan")), FString(TEXT("supporter")));
+	TestEqual(TEXT("events"), FString::Join(Names(Events), TEXT(",")), FString(TEXT("session_start,game_open,alias,alias,identify,session_end,session_start,alias")));
+	TestEqual(TEXT("identify carries the traits"), Events[4]->GetObjectField(TEXT("traits"))->GetStringField(TEXT("plan")), FString(TEXT("supporter")));
 	return true;
 }
 
