@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Mobile games are not supported. Manalens is for games on PC, Mac, Linux, consoles, and the web, so the code for Android and iOS is removed:
+  - The `Manalens` module has `Android` and `IOS` in its `PlatformDenyList`, so it does not build for mobile. If your project also has a mobile build, add `Manalens` to your `Build.cs` only for other platforms, and put the calls to the plugin behind the same check.
+  - The Google Play install referrer. The plugin sends no `install_referrer` event. `Manalens_UPL.xml`, the JNI code, and the dependency on the engine module Launch are removed.
+  - `context.system.device_model`, and the Android and iOS code for the device details and for the state folder.
+  - C++: `FManalensInstallReferrer`, `FManalensClient::RequestInstallReferrer`, `FManalensClient::DeviceModelOf()`, and `FManalensDeviceDetails::DeviceModel` are removed. `FManalensClient::GraphicsApiOf()` has one parameter.
+- Desktop and console builds send the same events as before.
+- Tests: `Manalens.Android.InstallReferrer` is removed.
+
 ## 0.16.0 (2026-12-22)
 
 - Cross-domain links have a new code for each link: `GetCrossDomainUrl()` now puts a random link code (a UUID, version 8) in `mn_aid`, not the anonymous ID. The SDK sends one `alias` event with `link_id`, so Manalens knows that the code belongs to this game install. Only the first browser that opens a link joins the player, so a shared link no longer joins other players. The anonymous ID is no longer in the URL.

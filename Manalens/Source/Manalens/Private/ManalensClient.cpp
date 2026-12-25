@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Manalens. MIT License.
 
 #include "ManalensClient.h"
-#include "ManalensAndroid.h"
 #if PLATFORM_MAC
 #include <CoreGraphics/CoreGraphics.h>
 #endif
@@ -293,15 +292,7 @@ bool FManalensClient::Init(const FManalensConfig& InConfig)
 	}
 	if (Config.StorageDir.IsEmpty())
 	{
-#if PLATFORM_ANDROID
-		// A packaged Android game cannot write to the project Saved folder. Keep the
-		// state and the queue in internal storage (getFilesDir()), which only this app
-		// can read; external storage is readable by other apps on Android 10 and older.
-		const FString InternalDir = ManalensAndroid::InternalFilesDir();
-		Config.StorageDir = FPaths::Combine(InternalDir.IsEmpty() ? FPaths::ProjectPersistentDownloadDir() : InternalDir, TEXT("Manalens"));
-#else
 		Config.StorageDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Manalens"));
-#endif
 	}
 	IFileManager::Get().MakeDirectory(*Config.StorageDir, true);
 	SetEndpoint(Config.Endpoint);
@@ -1056,7 +1047,6 @@ void FManalensClient::SetConsent(bool bGranted)
 	Queue.Reset();
 	RecentEvents.Reset();
 	bQueueDirty = false;
-	bInstallReferrerSentPending = false; // The queued event is gone: ask Play again later.
 	bFlushRequested = false;
 	IFileManager::Get().Delete(*PathOf(QueueFileName), false, true, true);
 	if (Hang)
@@ -1155,100 +1145,6 @@ void FManalensClient::Update()
 	UpdateSteamLink();
 	UpdateStoreAppId();
 	UpdateLink();
-	UpdateInstallReferrer();
-}
-
-// Android install referrer (P-3032) ---------------------------------------------
-
-void FManalensClient::UpdateInstallReferrer()
-{
-	// Once per launch, after consent (no request before it), on a build from
-	// Google Play (storefront play, or not set), until it was sent or Play
-	// said it never can be.
-	if (bInstallReferrerAsked || !RequestInstallReferrer || !bIdentityActive || !State.IsValid())
-	{
-		return;
-	}
-	if (!Config.Storefront.IsEmpty() && Config.Storefront != TEXT("play"))
-	{
-		return;
-	}
-	FString Done;
-	if (State->TryGetStringField(InstallReferrerStateKey, Done) && !Done.IsEmpty())
-	{
-		return;
-	}
-	bInstallReferrerAsked = true;
-	bInstallReferrerPending = true;
-	TWeakPtr<bool, ESPMode::ThreadSafe> WeakAlive = Alive;
-	RequestInstallReferrer([this, WeakAlive](const FManalensInstallReferrer& Answer)
-	{
-		const TSharedPtr<bool, ESPMode::ThreadSafe> Pinned = WeakAlive.Pin();
-		if (!Pinned.IsValid() || !*Pinned || !bInstallReferrerPending)
-		{
-			return;
-		}
-		bInstallReferrerPending = false;
-		OnInstallReferrer(Answer);
-	});
-}
-
-void FManalensClient::OnInstallReferrer(const FManalensInstallReferrer& Answer)
-{
-	if (!bIdentityActive || !State.IsValid())
-	{
-		return; // Consent was withdrawn while Play answered: ask again at the next launch.
-	}
-	if (Answer.ResponseCode == FManalensInstallReferrer::Ok)
-	{
-		// The referrer is 1 to 1024 characters, left out when Play gives none; the times only when Play knows them.
-		const FString Referrer = Answer.Referrer.TrimStartAndEnd().IsEmpty() ? FString() : Answer.Referrer.Left(MaxString);
-		TSharedPtr<FJsonObject> Properties = MakeShared<FJsonObject>();
-		if (!Referrer.IsEmpty())
-		{
-			Properties->SetStringField(TEXT("referrer"), Referrer);
-		}
-		if (Answer.ReferrerClickSeconds > 0)
-		{
-			Properties->SetField(TEXT("referrer_click_s"), Number(static_cast<double>(Answer.ReferrerClickSeconds)));
-		}
-		if (Answer.InstallBeginSeconds > 0)
-		{
-			Properties->SetField(TEXT("install_begin_s"), Number(static_cast<double>(Answer.InstallBeginSeconds)));
-		}
-		// The state says "sent" only once the event is on disk: SaveQueue()
-		// writes it after a queue write works (Enqueue may save the queue
-		// itself), and a quit before that asks Play again at the next launch.
-		bInstallReferrerSentPending = true;
-		if (!Enqueue(TEXT("track"), InstallReferrerEvent, Properties))
-		{
-			bInstallReferrerSentPending = false;
-			return; // Not queued: ask Play again at the next launch.
-		}
-		bFlushRequested = true;
-		bQueueDirty = true;
-		SaveQueue();
-		if (Config.bDebug)
-		{
-			UE_LOG(LogManalens, Log, TEXT("Manalens: Google Play install referrer queued%s"), Referrer.IsEmpty() ? TEXT(" (no referrer string)") : TEXT(""));
-		}
-		return;
-	}
-	if (Answer.ResponseCode == FManalensInstallReferrer::FeatureNotSupported || Answer.ResponseCode == FManalensInstallReferrer::DeveloperError)
-	{
-		State->SetStringField(InstallReferrerStateKey, TEXT("unavailable"));
-		SaveState();
-		if (Config.bDebug)
-		{
-			UE_LOG(LogManalens, Log, TEXT("Manalens: Google Play install referrer not available (code %d); not asked again"), Answer.ResponseCode);
-		}
-		return;
-	}
-	// SERVICE_UNAVAILABLE, SERVICE_DISCONNECTED, or no answer: the next launch asks again.
-	if (Config.bDebug)
-	{
-		UE_LOG(LogManalens, Log, TEXT("Manalens: Google Play install referrer: no answer (code %d); asking again at the next launch"), Answer.ResponseCode);
-	}
 }
 
 bool FManalensClient::IsStoreAppId(const FString& Value)
@@ -1849,15 +1745,9 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 		if (Out.ScreenWidth > 0 && Out.ScreenHeight > 0)
 		{
 			// The DPI as the platform gives it, as in the Godot and Unity SDKs: the
-			// physical density on Android, iOS, and macOS, and the logical DPI (the
-			// scale factor x 96) on Windows and Linux.
-#if PLATFORM_ANDROID || PLATFORM_IOS
-			int32 Density = 0;
-			if (FPlatformApplicationMisc::GetPhysicalScreenDensity(Density) != EScreenPhysicalAccuracy::Unknown && Density > 0)
-			{
-				Out.Dpi = Density;
-			}
-#elif PLATFORM_MAC
+			// physical density on macOS, and the logical DPI (the scale factor x 96)
+			// on Windows and Linux.
+#if PLATFORM_MAC
 			const CGDirectDisplayID MainDisplay = CGMainDisplayID();
 			const CGSize SizeMm = CGDisplayScreenSize(MainDisplay);
 			const size_t WidthPoints = CGDisplayPixelsWide(MainDisplay);
@@ -1878,12 +1768,7 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 	// The RHI values: only with a real RHI. GDynamicRHI is null on a dedicated
 	// server and before the RHI starts; NullRHI (-nullrhi) has no GPU.
 	const FString RhiName = GDynamicRHI ? FString(GDynamicRHI->GetName()) : FString();
-#if PLATFORM_ANDROID || PLATFORM_IOS
-	const bool bOpenGlEs = true;
-#else
-	const bool bOpenGlEs = false;
-#endif
-	Out.GraphicsApi = GraphicsApiOf(RhiName, bOpenGlEs);
+	Out.GraphicsApi = GraphicsApiOf(RhiName);
 	if (!Out.GraphicsApi.IsEmpty())
 	{
 		Out.Gpu = GRHIAdapterName;
@@ -1899,12 +1784,9 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 			// The current refresh rate of the primary screen, as in the Godot and
 			// Unity SDKs. Linux has no engine call for it: there the SDK sends the
 			// highest refresh rate of the primary screen size.
-#if PLATFORM_WINDOWS || PLATFORM_IOS
+#if PLATFORM_WINDOWS
 			// Windows: the current display mode (EnumDisplaySettings, at least 60).
-			// iOS: the screen's maximumFramesPerSecond.
 			Out.RefreshRate = static_cast<double>(FPlatformMisc::GetMaxRefreshRate());
-#elif PLATFORM_ANDROID
-			Out.RefreshRate = static_cast<double>(FAndroidMisc::GetNativeDisplayRefreshRate());
 #elif PLATFORM_MAC
 			if (CGDisplayModeRef Mode = CGDisplayCopyDisplayMode(CGMainDisplayID()))
 			{
@@ -1941,21 +1823,12 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 	Out.OsPlatform = TEXT("windows");
 #elif PLATFORM_MAC
 	Out.OsPlatform = TEXT("macos");
-#elif PLATFORM_IOS
-	Out.OsPlatform = TEXT("ios");
-#elif PLATFORM_ANDROID
-	Out.OsPlatform = TEXT("android");
 #else
 	Out.OsPlatform = TEXT("other");
 #endif
 	Out.OsVersion = FPlatformMisc::GetOSVersion();
 #endif
-#if PLATFORM_ANDROID
-	// On Android GetCPUBrand() is the device model; the chipset (Build.HARDWARE or the SoC) is the CPU.
-	Out.Cpu = FPlatformMisc::GetCPUChipset();
-#else
 	Out.Cpu = FPlatformMisc::GetCPUBrand();
-#endif
 #if PLATFORM_CPU_X86_FAMILY && PLATFORM_64BITS
 	Out.CpuArch = TEXT("x64");
 #elif PLATFORM_CPU_X86_FAMILY
@@ -1969,13 +1842,6 @@ FManalensDeviceDetails FManalensClient::ReadEngineDeviceDetails()
 #endif
 	Out.CpuCores = FPlatformMisc::NumberOfCoresIncludingHyperthreads();
 	Out.MemoryBytes = FPlatformMemory::GetConstants().TotalPhysical;
-#if PLATFORM_ANDROID
-	// On Android the last part of GetDeviceMakeAndModel() is the hardware board, not the model.
-	Out.DeviceModel = FAndroidMisc::GetDeviceModel().TrimStartAndEnd();
-#elif PLATFORM_IOS
-	// Only on mobile: on desktop the engine gives the board or CPU name.
-	Out.DeviceModel = DeviceModelOf(FPlatformMisc::GetDeviceMakeAndModel());
-#endif
 	const FEngineVersion& Engine = FEngineVersion::Current();
 	Out.EngineVersion = FString::Printf(TEXT("%d.%d.%d"), static_cast<int32>(Engine.GetMajor()), static_cast<int32>(Engine.GetMinor()), static_cast<int32>(Engine.GetPatch()));
 	return Out;
@@ -2020,7 +1886,7 @@ FString FManalensClient::OsVersionOf(const FString& Platform, const FString& Ver
 	return FString::Join(Parts, TEXT("."));
 }
 
-FString FManalensClient::GraphicsApiOf(const FString& RhiName, bool bOpenGlEs)
+FString FManalensClient::GraphicsApiOf(const FString& RhiName)
 {
 	const FString Name = RhiName.TrimStartAndEnd();
 	if (Name.IsEmpty() || Name.StartsWith(TEXT("Null"), ESearchCase::IgnoreCase))
@@ -2045,19 +1911,9 @@ FString FManalensClient::GraphicsApiOf(const FString& RhiName, bool bOpenGlEs)
 	}
 	if (Name.Equals(TEXT("OpenGL"), ESearchCase::IgnoreCase))
 	{
-		return bOpenGlEs ? TEXT("opengles") : TEXT("opengl");
+		return TEXT("opengl");
 	}
 	return TEXT("other");
-}
-
-FString FManalensClient::DeviceModelOf(const FString& MakeAndModel)
-{
-	int32 Bar = INDEX_NONE;
-	if (MakeAndModel.FindLastChar(TEXT('|'), Bar))
-	{
-		return MakeAndModel.Mid(Bar + 1).TrimStartAndEnd();
-	}
-	return MakeAndModel.TrimStartAndEnd();
 }
 
 void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
@@ -2129,11 +1985,6 @@ void FManalensClient::SetDeviceDetails(const FManalensDeviceDetails& Details)
 	if (IsOneOf(Details.GraphicsApi, DeviceGraphicsApis))
 	{
 		System->SetStringField(TEXT("graphics_api"), Details.GraphicsApi);
-	}
-	const FString DeviceModel = DeviceText(Details.DeviceModel, DeviceModelMaxLength);
-	if (!DeviceModel.IsEmpty())
-	{
-		System->SetStringField(TEXT("device_model"), DeviceModel);
 	}
 	if (System->Values.Num() > 0)
 	{
@@ -3503,12 +3354,6 @@ void FManalensClient::SaveQueue()
 	if (WriteAtomically(PathOf(QueueFileName), Text))
 	{
 		bQueueDirty = false;
-		if (bInstallReferrerSentPending && State.IsValid())
-		{
-			bInstallReferrerSentPending = false;
-			State->SetStringField(InstallReferrerStateKey, TEXT("sent"));
-			SaveState();
-		}
 	}
 }
 

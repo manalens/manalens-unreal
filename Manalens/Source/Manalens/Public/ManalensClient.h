@@ -48,8 +48,6 @@ struct MANALENS_API FManalensDeviceDetails
 	uint64 VramBytes = 0;
 	/** d3d11, d3d12, vulkan, metal, opengl, opengles, or other (see FManalensClient::GraphicsApiOf). Another value is not sent. */
 	FString GraphicsApi;
-	/** The device model on Android and iOS (FPlatformMisc::GetDeviceMakeAndModel() without the make). Empty on desktop. */
-	FString DeviceModel;
 	/** context.app.engine_version: FEngineVersion::Current() as major.minor.patch, for example 5.4.4. */
 	FString EngineVersion;
 };
@@ -153,32 +151,6 @@ struct FManalensHttpResult
 	FString Body;
 };
 
-/**
- * The answer of the Google Play Install Referrer API (P-3032, sdks/SPEC.md
- * "Android install referrer"). The Android glue (Manalens_UPL.xml and
- * ManalensAndroid.cpp) fills it from InstallReferrerClient; tests fake it.
- */
-struct MANALENS_API FManalensInstallReferrer
-{
-	/** InstallReferrerClient.InstallReferrerResponse codes. */
-	static constexpr int32 Ok = 0;
-	static constexpr int32 ServiceUnavailable = 1;
-	static constexpr int32 FeatureNotSupported = 2;
-	static constexpr int32 DeveloperError = 3;
-	static constexpr int32 ServiceDisconnected = -1;
-	/** Not a Play code: the glue could not ask (no Java method, an exception). Tried again at the next launch. */
-	static constexpr int32 NoAnswer = -100;
-
-	/** Ok: the values are set. FeatureNotSupported, DeveloperError: never asked again. Another code: asked again at the next launch. */
-	int32 ResponseCode = NoAnswer;
-	/** ReferrerDetails.getInstallReferrer(), for example utm_source=google-play&utm_medium=organic. */
-	FString Referrer;
-	/** ReferrerDetails.getReferrerClickTimestampSeconds(); 0: not known. */
-	int64 ReferrerClickSeconds = 0;
-	/** ReferrerDetails.getInstallBeginTimestampSeconds(); 0: not known. */
-	int64 InstallBeginSeconds = 0;
-};
-
 using FManalensSendDone = TFunction<void(const FManalensHttpResult&)>;
 using FManalensTransport = TFunction<void(const FString& Url, const TArray<TPair<FString, FString>>& Headers, const FString& Body, FManalensSendDone Done)>;
 
@@ -231,9 +203,6 @@ public:
 	static constexpr int32 ErrorWindowMax = 20;
 	static constexpr const TCHAR* CrossDomainParam = TEXT("mn_aid");
 	static constexpr const TCHAR* StateFileName = TEXT("manalens_state.json");
-	/** Android install referrer (P-3032): the event, and its key in the state file ("sent" or "unavailable": never asked again). */
-	static constexpr const TCHAR* InstallReferrerEvent = TEXT("install_referrer");
-	static constexpr const TCHAR* InstallReferrerStateKey = TEXT("install_referrer");
 	/**
 	 * game_updated (P-2978): sent at launch, after game_open, when the app version
 	 * or the build differs from the stored values of the last launch. The state
@@ -264,7 +233,6 @@ public:
 	static constexpr int32 GpuMaxLength = 128;
 	static constexpr int32 CpuMaxLength = 128;
 	static constexpr int32 GpuDriverMaxLength = 64;
-	static constexpr int32 DeviceModelMaxLength = 64;
 	static constexpr int32 EngineVersionMaxLength = 32;
 	static constexpr int32 ScreenMaxPixels = 100000;
 	static constexpr int32 DpiMax = 10000;
@@ -321,16 +289,6 @@ public:
 	 */
 	TFunction<void(TFunction<void(const FString& /*TicketHex*/)> /*Done*/)> RequestSteamTicket;
 	/**
-	 * Android install referrer (P-3032): asks Google Play for the install
-	 * referrer and calls Done once, on the game thread, with the answer (or
-	 * never, when Play does not answer). Update() calls it once per launch,
-	 * after consent, until the state file says it was sent or Play does not
-	 * support it, and only when the storefront is play or not set.
-	 * UManalensSubsystem sets it on Android (Manalens_UPL.xml). Empty
-	 * function (other platforms): nothing happens.
-	 */
-	TFunction<void(TFunction<void(const FManalensInstallReferrer& /*Answer*/)> /*Done*/)> RequestInstallReferrer;
-	/**
 	 * Gets a copy of each event before it is queued: track events (also error and the
 	 * automatic events such as session_start), identify, and traits. Fields: type, event,
 	 * properties, traits, user_id, message_id, anonymous_id, session_id, context, ...
@@ -381,7 +339,7 @@ public:
 	 * NumberOfCoresIncludingHyperthreads(), FPlatformMemory TotalPhysical, and,
 	 * only with a real RHI (not NullRHI), GRHIAdapterName,
 	 * GRHIAdapterUserDriverVersion, the dedicated video memory, and
-	 * GDynamicRHI->GetName(). On Android and iOS also the device model.
+	 * GDynamicRHI->GetName().
 	 */
 	static FManalensDeviceDetails ReadEngineDeviceDetails();
 	/**
@@ -396,13 +354,10 @@ public:
 	static FString OsVersionOf(const FString& Platform, const FString& Version);
 	/**
 	 * context.system.graphics_api of an RHI name (GDynamicRHI->GetName()):
-	 * D3D11 d3d11, D3D12 d3d12, Vulkan vulkan, Metal metal, OpenGL opengl (or
-	 * opengles when bOpenGlEs: Android), Null or empty: empty (not sent),
-	 * another name: other. Case does not matter.
+	 * D3D11 d3d11, D3D12 d3d12, Vulkan vulkan, Metal metal, OpenGL opengl,
+	 * Null or empty: empty (not sent), another name: other. Case does not matter.
 	 */
-	static FString GraphicsApiOf(const FString& RhiName, bool bOpenGlEs);
-	/** The model of FPlatformMisc::GetDeviceMakeAndModel() ("Google|Pixel 8" is "Pixel 8"): the text after the last |, else all of it. */
-	static FString DeviceModelOf(const FString& MakeAndModel);
+	static FString GraphicsApiOf(const FString& RhiName);
 	/** context.screen, or nullptr when it is not sent. Set once in Init(). */
 	const TSharedPtr<FJsonObject>& GetScreenContext() const { return ScreenContext; }
 	/** context.system, or nullptr when it is not sent. Set once in Init(). */
@@ -666,9 +621,6 @@ private:
 	void SendTraits(const TSharedRef<FJsonObject>& Values);
 	void UpdateLink();
 	void UpdateSteamLink();
-	/** Android install referrer (P-3032): one call of RequestInstallReferrer per launch, when it is wanted. */
-	void UpdateInstallReferrer();
-	void OnInstallReferrer(const FManalensInstallReferrer& Answer);
 	/** Sets ScreenContext and SystemContext from the details: control characters to spaces, trimmed, cut, and only the values the collector accepts. */
 	void SetDeviceDetails(const FManalensDeviceDetails& Details);
 	/** One call of ReadStoreAppId when a read is left and due. */
@@ -756,11 +708,6 @@ private:
 	bool bSteamTicketPending = false;
 	int32 SteamLinkTriesLeft = SteamLinkTries;
 	double NextSteamLinkAt = 0.0;
-	/** Android install referrer: RequestInstallReferrer was called in this launch, and its answer is not here yet. */
-	bool bInstallReferrerAsked = false;
-	bool bInstallReferrerPending = false;
-	/** The install_referrer event is queued; its "sent" state is written after the queue is on disk. */
-	bool bInstallReferrerSentPending = false;
 	/** The names of the last Breadcrumbs track events (the breadcrumbs of errors and hangs). */
 	TArray<FString> BreadcrumbEvents;
 	/** The JSON of the last RecentCount queued events, oldest first. Cleared by SetConsent(false). */

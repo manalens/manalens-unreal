@@ -23,7 +23,7 @@
 			"Name": "Manalens",
 			"Type": "Runtime",
 			"LoadingPhase": "Default",
-			"PlatformDenyList": [ "TVOS", "VisionOS" ]
+			"PlatformDenyList": [ "Android", "IOS", "TVOS", "VisionOS" ]
 		},
 		{
 			"Name": "ManalensTests",
