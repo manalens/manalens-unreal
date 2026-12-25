@@ -2,9 +2,9 @@
 
 Game analytics for Unreal Engine 5, as a C++ plugin with Blueprint nodes. The plugin sends sessions, `game_open`, `game_updated`, your game events, and errors to [Manalens](https://manalens.dev) with your project Publishable key. It keeps an offline queue on disk and has a consent mode.
 
-It uses only engine modules (Core, CoreUObject, Engine, HTTP, Json, and DeveloperSettings) and supports Windows, macOS, Linux, Android, and iOS.
+It uses only engine modules (Core, CoreUObject, Engine, HTTP, Json, and DeveloperSettings) and supports Windows, macOS, and Linux. It does not support mobile games: the `Manalens` module does not build for Android or iOS.
 
-Console targets (PlayStation 5, Xbox Series X|S, Xbox One, Nintendo Switch, and Switch 2) can build the plugin: the `Manalens` module excludes only tvOS and visionOS. The plugin names the console in `context.app.platform` (`ps5`, `xbox_series`, `xbox_one`, `switch`, or `switch2`) when the platform extension defines its `PLATFORM_*` macro; else set **Platform** in the platform's own Game.ini.
+Console targets (PlayStation 5, Xbox Series X|S, Xbox One, Nintendo Switch, and Switch 2) can build the plugin: the `Manalens` module excludes only Android, iOS, tvOS, and visionOS. The plugin names the console in `context.app.platform` (`ps5`, `xbox_series`, `xbox_one`, `switch`, or `switch2`) when the platform extension defines its `PLATFORM_*` macro; else set **Platform** in the platform's own Game.ini.
 
 ## Install
 
@@ -124,7 +124,7 @@ The texts are the same as in the Unity SDK.
 
 The plugin keeps events on disk and sends them in batches. Before a send, it asks the engine for the network type (`FPlatformMisc::GetNetworkConnectionType()`). When the type is `None` or `AirplaneMode`, the plugin starts no request: the events stay in the queue, and the wait after failed sends does not grow. When the device has a network again, the next tick (**Flush Interval Seconds**) sends at once. `Unknown` and every connected type do not stop a send, so a real network error still waits and tries again (2 s, 4 s, and so on, at most 300 s).
 
-The engine reports `None` from its own network monitor: Network List Manager on Windows, the network interfaces on Linux, `NWPathMonitor` on macOS and iOS, and `ConnectivityManager` on Android (UE 5.8). An engine or platform without a monitor reports `Unknown`, and the plugin sends as before.
+The engine reports `None` from its own network monitor: Network List Manager on Windows, the network interfaces on Linux, and `NWPathMonitor` on macOS (UE 5.8). An engine or platform without a monitor reports `Unknown`, and the plugin sends as before.
 
 ## Steam Deck
 
@@ -149,7 +149,7 @@ The plugin reads the device details once at start and adds the same exact values
 | `context.screen.width`, `.height` | The primary screen (monitor) size in pixels | The primary display of `FDisplayMetrics::RebuildDisplayMetrics` |
 | `context.screen.dpi` | The screen DPI, for example `96` | `FPlatformApplicationMisc::GetDPIScaleFactorAtPoint()` on the primary screen x 96 |
 | `context.screen.refresh_rate` | The refresh rate in Hz, at most two decimals | The highest refresh rate of the primary screen size in `RHIGetAvailableResolutions()` |
-| `context.system.os_version` | The numeric OS version: `10.0.22631` on Windows (major.minor.build), `14.5.0` on macOS, `6.5.0` on Linux (the kernel version without its suffix), `14` on Android, `17.5.1` on iOS | `FPlatformMisc::GetOSVersion()`; on Linux the kernel version of `FPlatformMisc::GetOSVersions()` |
+| `context.system.os_version` | The numeric OS version: `10.0.22631` on Windows (major.minor.build), `14.5.0` on macOS, `6.5.0` on Linux (the kernel version without its suffix) | `FPlatformMisc::GetOSVersion()`; on Linux the kernel version of `FPlatformMisc::GetOSVersions()` |
 | `context.system.cpu` | The CPU model name, for example `AMD Ryzen 7 5800X 8-Core Processor` | `FPlatformMisc::GetCPUBrand()` |
 | `context.system.cpu_arch` | `x64`, `x86`, `arm64`, `arm`, or `other` | The `PLATFORM_CPU_X86_FAMILY`, `PLATFORM_CPU_ARM_FAMILY`, and `PLATFORM_64BITS` macros |
 | `context.system.cpu_cores` | The number of logical processors | `FPlatformMisc::NumberOfCoresIncludingHyperthreads()` |
@@ -157,31 +157,14 @@ The plugin reads the device details once at start and adds the same exact values
 | `context.system.gpu` | The GPU model name, for example `NVIDIA GeForce RTX 3060` | `GRHIAdapterName` |
 | `context.system.gpu_driver` | The GPU driver version, for example `560.94` | `GRHIAdapterUserDriverVersion` |
 | `context.system.vram_mb` | Dedicated video memory in MB, when the RHI gives it | `DedicatedVideoMemory` of `RHIGetTextureMemoryStats()` |
-| `context.system.graphics_api` | `d3d11`, `d3d12`, `vulkan`, `metal`, `opengl`, `opengles` (OpenGL on Android), or `other` | `GDynamicRHI->GetName()` |
-| `context.system.device_model` | Android and iOS only: the device model, for example `Pixel 8` or `iPhone15,2` | `FPlatformMisc::GetDeviceMakeAndModel()` without the make |
+| `context.system.graphics_api` | `d3d11`, `d3d12`, `vulkan`, `metal`, `opengl`, or `other` | `GDynamicRHI->GetName()` |
 | `context.app.engine_version` | The engine version, `major.minor.patch`, for example `5.4.4` | `FEngineVersion::Current()` |
 
 - A value that the engine does not give is not sent, and an empty object is not sent. A version that does not match the OS version rules is not sent.
 - A dedicated server, or a game that cannot render (`-nullrhi`), sends no `screen`, and no `gpu`, `gpu_driver`, `vram_mb`, or `graphics_api`.
-- In text values, control characters become spaces. Then the value is trimmed and cut: `cpu` and `gpu` to 128 characters, `gpu_driver` and `device_model` to 64, `engine_version` to 32.
+- In text values, control characters become spaces. Then the value is trimmed and cut: `cpu` and `gpu` to 128 characters, `gpu_driver` to 64, `engine_version` to 32.
 - `BeforeSend` can read `screen`, `system`, and `app`, but cannot change them: the plugin keeps the original values.
 - Privacy: the values are device facts only. No serial numbers, no hardware or device IDs, no advertising IDs, no IDFV or Android ID, and no MAC addresses. Manalens never joins the values into an ID. There is no setting to turn the details off.
-
-## Android install referrer
-
-On Android, the plugin reads the Google Play Install Referrer once per install and sends one `install_referrer` event, so Manalens can show where Play installs came from:
-
-| Property | Value |
-| --- | --- |
-| `referrer` | The Play install referrer, 1 to 1024 characters, for example `utm_source=google-play&utm_medium=organic` |
-| `referrer_click_s` | `referrerClickTimestampSeconds`, when it is not 0 |
-| `install_begin_s` | `installBeginTimestampSeconds`, when it is not 0 |
-
-- The plugin asks Play once per launch on Android builds with **Storefront** `play` or no storefront. The answer comes later; the event goes out when it arrives.
-- After the event, or when Play answers `FEATURE_NOT_SUPPORTED` or `DEVELOPER_ERROR`, the plugin remembers it in its state file (`Saved/Manalens/manalens_state.json`) and never asks again. When Play is not available (`SERVICE_UNAVAILABLE`, `SERVICE_DISCONNECTED`, or no answer), it asks again at the next launch.
-- Consent works as for other events: with **Consent Required** and no consent yet, the plugin does not ask.
-- No advertising ID, no extra permission, and no prompt. Manalens reads `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, and `gclid` from the referrer.
-- The plugin's UPL file (`Manalens/Source/Manalens/Manalens_UPL.xml`) adds the `com.android.installreferrer:installreferrer:2.2` library and a small Java helper to `GameActivity`. On Android the module also depends on the engine module Launch (JNI). No setup is needed.
 
 ## Crash stacks
 
@@ -239,7 +222,7 @@ Manalens->SetBeforeSend([](TSharedPtr<FJsonObject> Event) -> TSharedPtr<FJsonObj
 | Path | What it is |
 | --- | --- |
 | `Manalens/` | The plugin. This is the only folder your game needs. |
-| `Manalens/Source/Manalens/` | The runtime module: the client, the subsystem, the settings, and the Android glue (`Manalens_UPL.xml`, `ManalensAndroid.cpp`). |
+| `Manalens/Source/Manalens/` | The runtime module: the client, the subsystem, and the settings. |
 | `Manalens/Source/ManalensTests/` | Automation tests (an editor module). |
 | `HostProject/` | A small project that runs the automation tests. |
 | `Tests/run-tests.sh` | Builds the plugin with `RunUAT BuildPlugin` and runs the tests headless. |

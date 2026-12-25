@@ -1951,7 +1951,6 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		H.Device.GpuDriver = TEXT("UnknownUserDriverVersion");
 		H.Device.VramBytes = 0;
 		H.Device.GraphicsApi = TEXT("D3D12");
-		H.Device.DeviceModel = TEXT("  Pixel\x01 8  ");
 		H.Device.EngineVersion = TEXT("5.4.4/custom");
 		TSharedRef<FManalensClient> Client = H.Start();
 		const TSharedPtr<FJsonObject> Context = ContextOf(Queued(*Client).Last());
@@ -1966,7 +1965,6 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("no engine placeholder as gpu_driver"), System->HasField(TEXT("gpu_driver")));
 		TestFalse(TEXT("no vram_mb of 0"), System->HasField(TEXT("vram_mb")));
 		TestFalse(TEXT("no graphics_api outside the list (lower case only)"), System->HasField(TEXT("graphics_api")));
-		TestEqual(TEXT("device_model cleaned"), System->GetStringField(TEXT("device_model")), FString(TEXT("Pixel  8")));
 		TestFalse(TEXT("no engine_version with a /"), Context->GetObjectField(TEXT("app"))->HasField(TEXT("engine_version")));
 		TestFalse(TEXT("no memory_gb any more"), System->HasField(TEXT("memory_gb")));
 	}
@@ -2043,8 +2041,6 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		{TEXT("linux"), TEXT("6"), TEXT("6")},
 		{TEXT("linux"), TEXT("1.2.3.4.5"), TEXT("")},
 		{TEXT("linux"), TEXT("ubuntu22.04"), TEXT("")},
-		{TEXT("android"), TEXT("14"), TEXT("14")},
-		{TEXT("ios"), TEXT("17.5.1"), TEXT("17.5.1")},
 		{TEXT("windows"), TEXT("10."), TEXT("10")},
 		{TEXT("windows"), TEXT("arch"), TEXT("")},
 		{TEXT("windows"), TEXT(""), TEXT("")},
@@ -2054,26 +2050,21 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		TestEqual(FString::Printf(TEXT("os_version of %s %s"), Case.Platform, Case.Version), FManalensClient::OsVersionOf(Case.Platform, Case.Version), FString(Case.Expected));
 	}
 	// The graphics_api mapping of GDynamicRHI->GetName().
-	struct FApiCase { const TCHAR* Name; bool bEs; const TCHAR* Expected; };
+	struct FApiCase { const TCHAR* Name; const TCHAR* Expected; };
 	const FApiCase ApiCases[] = {
-		{TEXT("D3D11"), false, TEXT("d3d11")},
-		{TEXT("D3D12"), false, TEXT("d3d12")},
-		{TEXT("Vulkan"), false, TEXT("vulkan")},
-		{TEXT("Vulkan"), true, TEXT("vulkan")},
-		{TEXT("Metal"), false, TEXT("metal")},
-		{TEXT("OpenGL"), false, TEXT("opengl")},
-		{TEXT("OpenGL"), true, TEXT("opengles")},
-		{TEXT("Null"), false, TEXT("")},
-		{TEXT(""), false, TEXT("")},
-		{TEXT("AGX"), false, TEXT("other")},
+		{TEXT("D3D11"), TEXT("d3d11")},
+		{TEXT("D3D12"), TEXT("d3d12")},
+		{TEXT("Vulkan"), TEXT("vulkan")},
+		{TEXT("Metal"), TEXT("metal")},
+		{TEXT("OpenGL"), TEXT("opengl")},
+		{TEXT("Null"), TEXT("")},
+		{TEXT(""), TEXT("")},
+		{TEXT("AGX"), TEXT("other")},
 	};
 	for (const FApiCase& Case : ApiCases)
 	{
-		TestEqual(FString::Printf(TEXT("graphics_api of %s"), Case.Name), FManalensClient::GraphicsApiOf(Case.Name, Case.bEs), FString(Case.Expected));
+		TestEqual(FString::Printf(TEXT("graphics_api of %s"), Case.Name), FManalensClient::GraphicsApiOf(Case.Name), FString(Case.Expected));
 	}
-	TestEqual(TEXT("device model without the make"), FManalensClient::DeviceModelOf(TEXT("Google|Pixel 8")), FString(TEXT("Pixel 8")));
-	TestEqual(TEXT("iOS device model"), FManalensClient::DeviceModelOf(TEXT("Apple|iPhone15,2")), FString(TEXT("iPhone15,2")));
-	TestEqual(TEXT("device model without a make"), FManalensClient::DeviceModelOf(TEXT(" Pixel 8 ")), FString(TEXT("Pixel 8")));
 	{
 		// The engine reader runs here (headless, -nullrhi): no screen, no GPU, and the values it gives fit.
 		const FManalensDeviceDetails Engine = FManalensClient::ReadEngineDeviceDetails();
@@ -2089,241 +2080,6 @@ bool FManalensDeviceDetailsTest::RunTest(const FString& Parameters)
 		{
 			TestTrue(TEXT("no GPU and no graphics_api without rendering"), Engine.Gpu.IsEmpty() && Engine.GraphicsApi.IsEmpty());
 		}
-	}
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensInstallReferrerTest, "Manalens.Android.InstallReferrer", Flags)
-bool FManalensInstallReferrerTest::RunTest(const FString& Parameters)
-{
-	// A fake Play: counts the requests and keeps the last Done, so the test answers when it wants.
-	struct FFakePlay
-	{
-		int32 Calls = 0;
-		TFunction<void(const FManalensInstallReferrer&)> Done;
-	};
-	auto Launch = [](FHarness& H, const FManalensConfig& Config, FFakePlay& Play)
-	{
-		TSharedRef<FManalensClient> Client = H.Start(Config);
-		Client->RequestInstallReferrer = [&Play](TFunction<void(const FManalensInstallReferrer&)> Done)
-		{
-			++Play.Calls;
-			Play.Done = MoveTemp(Done);
-		};
-		return Client;
-	};
-	auto Answer = [](int32 Code, const FString& Referrer = FString(), int64 Click = 0, int64 Begin = 0)
-	{
-		FManalensInstallReferrer Out;
-		Out.ResponseCode = Code;
-		Out.Referrer = Referrer;
-		Out.ReferrerClickSeconds = Click;
-		Out.InstallBeginSeconds = Begin;
-		return Out;
-	};
-	auto Referrers = [](const FManalensClient& Client)
-	{
-		TArray<TSharedPtr<FJsonObject>> Out;
-		for (const TSharedPtr<FJsonObject>& Event : Queued(Client))
-		{
-			if (NameOf(Event) == FManalensClient::InstallReferrerEvent)
-			{
-				Out.Add(Event);
-			}
-		}
-		return Out;
-	};
-	{
-		// OK: one track event with the referrer and the times that are not 0, then never again.
-		FHarness H;
-		H.bHold = true;
-		FManalensConfig Config = H.Config();
-		Config.Storefront = TEXT("play");
-		{
-			FFakePlay Play;
-			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
-			TestEqual(TEXT("not asked before Update()"), Play.Calls, 0);
-			Client->Update();
-			Client->Update();
-			TestEqual(TEXT("asked once per launch"), Play.Calls, 1);
-			TestEqual(TEXT("no event before the answer"), Referrers(*Client).Num(), 0);
-			Play.Done(Answer(FManalensInstallReferrer::Ok, TEXT("utm_source=google-play&utm_medium=organic"), 1700000000, 0));
-			const TArray<TSharedPtr<FJsonObject>> Events = Referrers(*Client);
-			if (TestEqual(TEXT("one install_referrer event"), Events.Num(), 1))
-			{
-				TestEqual(TEXT("a track event"), Events[0]->GetStringField(TEXT("type")), FString(TEXT("track")));
-				const TSharedPtr<FJsonObject> Properties = Events[0]->GetObjectField(TEXT("properties"));
-				TestEqual(TEXT("referrer"), Properties->GetStringField(TEXT("referrer")), FString(TEXT("utm_source=google-play&utm_medium=organic")));
-				TestEqual(TEXT("referrer_click_s"), Properties->GetNumberField(TEXT("referrer_click_s")), 1700000000.0);
-				TestFalse(TEXT("no install_begin_s of 0"), Properties->HasField(TEXT("install_begin_s")));
-				TestEqual(TEXT("only these properties"), Properties->Values.Num(), 2);
-			}
-			Play.Done(Answer(FManalensInstallReferrer::Ok, TEXT("utm_source=again"), 1, 1));
-			TestEqual(TEXT("a second answer is ignored"), Referrers(*Client).Num(), 1);
-		}
-		{
-			FFakePlay Play;
-			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
-			Client->Update();
-			TestEqual(TEXT("sent: not asked at the next launch"), Play.Calls, 0);
-		}
-	}
-	{
-		// Only on a build from Google Play: storefront play, or not set.
-		FHarness H;
-		H.bHold = true;
-		FManalensConfig Config = H.Config();
-		Config.Storefront = TEXT("steam");
-		FFakePlay Play;
-		TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
-		Client->Update();
-		TestEqual(TEXT("storefront steam: not asked"), Play.Calls, 0);
-		FHarness H2;
-		H2.bHold = true;
-		FManalensConfig Unset = H2.Config();
-		Unset.Storefront.Reset();
-		FFakePlay Play2;
-		TSharedRef<FManalensClient> Client2 = Launch(H2, Unset, Play2);
-		Client2->Update();
-		TestEqual(TEXT("storefront not set: asked"), Play2.Calls, 1);
-	}
-	{
-		// No platform hook (not Android): nothing happens.
-		FHarness H;
-		H.bHold = true;
-		FManalensConfig Config = H.Config();
-		Config.Storefront = TEXT("play");
-		TSharedRef<FManalensClient> Client = H.Start(Config);
-		Client->Update();
-		TestEqual(TEXT("no hook: no event"), Referrers(*Client).Num(), 0);
-	}
-	{
-		// Consent: not asked before it; asked after SetConsent(true).
-		FHarness H;
-		H.bHold = true;
-		FManalensConfig Config = H.Config();
-		Config.Storefront = TEXT("play");
-		Config.bConsentRequired = true;
-		FFakePlay Play;
-		TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
-		Client->Update();
-		TestEqual(TEXT("no consent: not asked"), Play.Calls, 0);
-		Client->SetConsent(true);
-		Client->Update();
-		TestEqual(TEXT("after consent: asked"), Play.Calls, 1);
-		// Consent withdrawn before the answer: no event, and not remembered.
-		Client->SetConsent(false);
-		Play.Done(Answer(FManalensInstallReferrer::Ok, TEXT("utm_source=google-play")));
-		Client->SetConsent(true);
-		TestEqual(TEXT("withdrawn: no event"), Referrers(*Client).Num(), 0);
-		FFakePlay Next;
-		TSharedRef<FManalensClient> Relaunch = Launch(H, Config, Next);
-		Relaunch->Update();
-		TestEqual(TEXT("withdrawn: asked again at the next launch"), Next.Calls, 1);
-	}
-	{
-		// SERVICE_UNAVAILABLE, SERVICE_DISCONNECTED, or no answer: asked again at the next launch.
-		for (const int32 Code : { FManalensInstallReferrer::ServiceUnavailable, FManalensInstallReferrer::ServiceDisconnected, FManalensInstallReferrer::NoAnswer, 4 })
-		{
-			FHarness H;
-			H.bHold = true;
-			FManalensConfig Config = H.Config();
-			Config.Storefront = TEXT("play");
-			FFakePlay Play;
-			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
-			Client->Update();
-			Play.Done(Answer(Code));
-			Client->Update();
-			TestEqual(FString::Printf(TEXT("code %d: not asked again in this launch"), Code), Play.Calls, 1);
-			TestEqual(FString::Printf(TEXT("code %d: no event"), Code), Referrers(*Client).Num(), 0);
-			FFakePlay Next;
-			TSharedRef<FManalensClient> Relaunch = Launch(H, Config, Next);
-			Relaunch->Update();
-			TestEqual(FString::Printf(TEXT("code %d: asked again at the next launch"), Code), Next.Calls, 1);
-		}
-		// Play never answers: asked again at the next launch.
-		FHarness H;
-		H.bHold = true;
-		FManalensConfig Config = H.Config();
-		Config.Storefront = TEXT("play");
-		{
-			FFakePlay Play;
-			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
-			Client->Update();
-		}
-		FFakePlay Next;
-		TSharedRef<FManalensClient> Relaunch = Launch(H, Config, Next);
-		Relaunch->Update();
-		TestEqual(TEXT("no answer: asked again at the next launch"), Next.Calls, 1);
-	}
-	{
-		// FEATURE_NOT_SUPPORTED and DEVELOPER_ERROR: remembered, never asked again.
-		for (const int32 Code : { FManalensInstallReferrer::FeatureNotSupported, FManalensInstallReferrer::DeveloperError })
-		{
-			FHarness H;
-			H.bHold = true;
-			FManalensConfig Config = H.Config();
-			Config.Storefront = TEXT("play");
-			FFakePlay Play;
-			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
-			Client->Update();
-			Play.Done(Answer(Code));
-			TestEqual(FString::Printf(TEXT("code %d: no event"), Code), Referrers(*Client).Num(), 0);
-			FFakePlay Next;
-			TSharedRef<FManalensClient> Relaunch = Launch(H, Config, Next);
-			Relaunch->Update();
-			TestEqual(FString::Printf(TEXT("code %d: never asked again"), Code), Next.Calls, 0);
-		}
-	}
-	{
-		// A long referrer is cut to 1024 characters; an empty one sends the event without it.
-		FHarness H;
-		H.bHold = true;
-		FManalensConfig Config = H.Config();
-		Config.Storefront = TEXT("play");
-		FFakePlay Play;
-		TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
-		Client->Update();
-		Play.Done(Answer(FManalensInstallReferrer::Ok, FString::ChrN(2000, TEXT('a')), 0, 1700000100));
-		const TArray<TSharedPtr<FJsonObject>> Events = Referrers(*Client);
-		if (TestEqual(TEXT("long referrer: one event"), Events.Num(), 1))
-		{
-			const TSharedPtr<FJsonObject> Properties = Events[0]->GetObjectField(TEXT("properties"));
-			TestEqual(TEXT("cut to 1024"), Properties->GetStringField(TEXT("referrer")).Len(), FManalensClient::MaxString);
-			TestFalse(TEXT("no referrer_click_s of 0"), Properties->HasField(TEXT("referrer_click_s")));
-			TestEqual(TEXT("install_begin_s"), Properties->GetNumberField(TEXT("install_begin_s")), 1700000100.0);
-		}
-		FHarness H2;
-		H2.bHold = true;
-		FFakePlay Play2;
-		FManalensConfig Config2 = H2.Config();
-		Config2.Storefront = TEXT("play");
-		TSharedRef<FManalensClient> Client2 = Launch(H2, Config2, Play2);
-		Client2->Update();
-		Play2.Done(Answer(FManalensInstallReferrer::Ok, TEXT("")));
-		const TArray<TSharedPtr<FJsonObject>> Empty = Referrers(*Client2);
-		if (TestEqual(TEXT("empty referrer: one event"), Empty.Num(), 1))
-		{
-			TestFalse(TEXT("empty referrer: no referrer property"), Empty[0]->GetObjectField(TEXT("properties"))->HasField(TEXT("referrer")));
-		}
-		FFakePlay Next;
-		TSharedRef<FManalensClient> Relaunch = Launch(H2, Config2, Next);
-		Relaunch->Update();
-		TestEqual(TEXT("empty referrer: not asked again"), Next.Calls, 0);
-	}
-	{
-		// An answer after the client is gone does nothing.
-		FHarness H;
-		H.bHold = true;
-		FManalensConfig Config = H.Config();
-		Config.Storefront = TEXT("play");
-		FFakePlay Play;
-		{
-			TSharedRef<FManalensClient> Client = Launch(H, Config, Play);
-			Client->Update();
-		}
-		Play.Done(Answer(FManalensInstallReferrer::Ok, TEXT("utm_source=late")));
-		TestEqual(TEXT("late answer: asked once"), Play.Calls, 1);
 	}
 	return true;
 }
