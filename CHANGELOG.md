@@ -8,6 +8,7 @@
   - `context.system.device_model`, and the Android and iOS code for the device details and for the state folder.
   - C++: `FManalensInstallReferrer`, `FManalensClient::RequestInstallReferrer`, `FManalensClient::DeviceModelOf()`, and `FManalensDeviceDetails::DeviceModel` are removed. `FManalensClient::GraphicsApiOf()` has one parameter.
 - Desktop and console builds send the same events as before.
+- The platform values `android` and `ios` and the storefront value `play` are removed. The ingestion API does not accept them. `EManalensStorefront::Play` is removed.
 - Tests: `Manalens.Android.InstallReferrer` is removed.
 
 ## 0.16.0 (2026-12-22)

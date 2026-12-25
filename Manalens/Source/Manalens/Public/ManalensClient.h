@@ -505,7 +505,7 @@ public:
 	static FString FormatTimestamp(double Unix);
 	/** A JSON number: integers without a fraction, other values with the shortest exact form. */
 	static FString FormatNumber(double Value);
-	/** The platform of this build: windows, macos, linux, android, ios, ps5, xbox_series, xbox_one, switch, switch2, or other. */
+	/** The platform of this build: windows, macos, linux, ps5, xbox_series, xbox_one, switch, switch2, or other. */
 	static FString BuildPlatform();
 	/** The platform values that the collector accepts. */
 	static const TArray<FString>& Platforms();

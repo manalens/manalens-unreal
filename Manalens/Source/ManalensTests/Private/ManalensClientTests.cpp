@@ -2685,14 +2685,14 @@ bool FManalensCrashReadTest::RunTest(const FString& Parameters)
 		const TSharedPtr<FJsonObject> Plain = CrashProps(*Off);
 		TestFalse(TEXT("Capture Crash Stacks off"), Plain.IsValid() && Plain->HasField(TEXT("stack")));
 	}
-	// Mobile: no crash data.
+	// Not a desktop platform: no crash data.
 	Config.bCaptureCrashStacks = true;
-	Config.Platform = TEXT("android");
+	Config.Platform = TEXT("other");
 	H.Time = T0 + 80.0;
 	{
-		TSharedRef<FManalensClient> Mobile = H.Start(Config);
-		const TSharedPtr<FJsonObject> Plain = CrashProps(*Mobile);
-		TestFalse(TEXT("not on mobile"), Plain.IsValid() && Plain->HasField(TEXT("stack")));
+		TSharedRef<FManalensClient> Other = H.Start(Config);
+		const TSharedPtr<FJsonObject> Plain = CrashProps(*Other);
+		TestFalse(TEXT("desktop only"), Plain.IsValid() && Plain->HasField(TEXT("stack")));
 	}
 	return true;
 }

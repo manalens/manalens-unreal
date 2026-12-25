@@ -15,7 +15,6 @@ enum class EManalensStorefront : uint8
 	Epic UMETA(DisplayName = "Epic Games Store"),
 	Gog UMETA(DisplayName = "GOG"),
 	AppStore UMETA(DisplayName = "App Store"),
-	Play UMETA(DisplayName = "Google Play"),
 	Psn UMETA(DisplayName = "PlayStation Store"),
 	Xbox UMETA(DisplayName = "Microsoft Store on Xbox"),
 	Nintendo UMETA(DisplayName = "Nintendo eShop"),

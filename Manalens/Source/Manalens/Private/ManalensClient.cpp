@@ -3514,10 +3514,6 @@ FString FManalensClient::BuildPlatform()
 	return TEXT("macos");
 #elif PLATFORM_LINUX || PLATFORM_LINUXARM64
 	return TEXT("linux");
-#elif PLATFORM_ANDROID
-	return TEXT("android");
-#elif PLATFORM_IOS && !PLATFORM_TVOS && !PLATFORM_VISIONOS
-	return TEXT("ios");
 // Consoles (P-2776). The console platform extensions define these macros; a
 // desktop engine does not, so each check tests defined() first. Switch 2 comes
 // before Switch in case a Switch 2 build also defines PLATFORM_SWITCH. If a
@@ -3533,20 +3529,20 @@ FString FManalensClient::BuildPlatform()
 #elif defined(PLATFORM_SWITCH) && PLATFORM_SWITCH
 	return TEXT("switch");
 #else
-	// tvOS, visionOS, PS4, and other targets.
+	// PS4 and other targets.
 	return TEXT("other");
 #endif
 }
 
 const TArray<FString>& FManalensClient::Platforms()
 {
-	static const TArray<FString> Values = { TEXT("windows"), TEXT("macos"), TEXT("linux"), TEXT("web"), TEXT("android"), TEXT("ios"), TEXT("ps5"), TEXT("xbox_series"), TEXT("xbox_one"), TEXT("switch"), TEXT("switch2"), TEXT("other") };
+	static const TArray<FString> Values = { TEXT("windows"), TEXT("macos"), TEXT("linux"), TEXT("web"), TEXT("ps5"), TEXT("xbox_series"), TEXT("xbox_one"), TEXT("switch"), TEXT("switch2"), TEXT("other") };
 	return Values;
 }
 
 const TArray<FString>& FManalensClient::Storefronts()
 {
-	static const TArray<FString> Values = { TEXT("steam"), TEXT("itch"), TEXT("epic"), TEXT("gog"), TEXT("app_store"), TEXT("play"), TEXT("psn"), TEXT("xbox"), TEXT("nintendo"), TEXT("other") };
+	static const TArray<FString> Values = { TEXT("steam"), TEXT("itch"), TEXT("epic"), TEXT("gog"), TEXT("app_store"), TEXT("psn"), TEXT("xbox"), TEXT("nintendo"), TEXT("other") };
 	return Values;
 }
 

@@ -66,8 +66,8 @@ public:
 	FString StoreAppId;
 
 	/**
-	 * Empty: the platform of this build (windows, macos, linux, android, ios,
-	 * ps5, xbox_series, xbox_one, switch, switch2, or other). Set it when the
+	 * Empty: the platform of this build (windows, macos, linux, ps5,
+	 * xbox_series, xbox_one, switch, switch2, or other). Set it when the
 	 * plugin cannot name the console, for example switch2, in the platform's
 	 * own Game.ini so that it applies to that platform only.
 	 */
