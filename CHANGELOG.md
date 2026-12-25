@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 (2026-12-25)
 
 - Mobile games are not supported. Manalens is for games on PC, Mac, Linux, consoles, and the web, so the code for Android and iOS is removed:
   - The `Manalens` module has `Android` and `IOS` in its `PlatformDenyList`, so it does not build for mobile. If your project also has a mobile build, add `Manalens` to your `Build.cs` only for other platforms, and put the calls to the plugin behind the same check.
