@@ -23,7 +23,7 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Project")
 	FString PublishableKey;
 
-	/** The Manalens ingest URL, without /v0/events. */
+	/** The Manalens ingest URL, without /v0/events. Use https://: with http:// the plugin logs a warning, except for a server on this machine. */
 	UPROPERTY(config, EditAnywhere, Category = "Project")
 	FString Endpoint;
 

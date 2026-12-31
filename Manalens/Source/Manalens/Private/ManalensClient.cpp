@@ -49,6 +49,46 @@ namespace ManalensPrivate
 	constexpr int32 KeyChecksumLength = 8;
 	const TCHAR* Base62 = TEXT("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
 
+	/** true for an http:// URL to another machine. A test server on this machine (localhost, 127.0.0.1, [::1]) is not one. */
+	bool IsPlainHttp(const FString& InUrl)
+	{
+		FString Host = InUrl.TrimStartAndEnd().ToLower();
+		if (!Host.RemoveFromStart(TEXT("http://")))
+		{
+			return false;
+		}
+		int32 End = 0;
+		for (; End < Host.Len() && Host[End] != TEXT('/') && Host[End] != TEXT('?') && Host[End] != TEXT('#'); ++End)
+		{
+		}
+		Host.LeftInline(End);
+		int32 At = INDEX_NONE;
+		if (Host.FindLastChar(TEXT('@'), At))
+		{
+			Host.RightChopInline(At + 1);
+		}
+		if (Host.StartsWith(TEXT("[")))
+		{
+			return !Host.StartsWith(TEXT("[::1]"));
+		}
+		int32 Port = INDEX_NONE;
+		if (Host.FindChar(TEXT(':'), Port))
+		{
+			Host.LeftInline(Port);
+		}
+		if (Host == TEXT("localhost"))
+		{
+			return false;
+		}
+		// 127.x.x.x: digits and dots only, so 127.0.0.1.example.com is another machine.
+		bool bLoopback = Host.StartsWith(TEXT("127."));
+		for (const TCHAR Char : Host)
+		{
+			bLoopback = bLoopback && (FChar::IsDigit(Char) || Char == TEXT('.'));
+		}
+		return !bLoopback;
+	}
+
 	FString ToJson(const TSharedRef<FJsonObject>& Object)
 	{
 		FString Out;
@@ -349,6 +389,14 @@ void FManalensClient::SetEndpoint(const FString& InEndpoint)
 	LinkUrlValue = Api + TEXT("/v0/link");
 	BackoffUntil = 0.0;
 	Failures = 0;
+	if (ManalensPrivate::IsPlainHttp(Base))
+	{
+		UE_LOG(LogManalens, Warning, TEXT("Manalens: the Endpoint is an http:// URL: events are sent without encryption. Use https:// in a build for players"));
+	}
+	else if (ManalensPrivate::IsPlainHttp(Api))
+	{
+		UE_LOG(LogManalens, Warning, TEXT("Manalens: the Api Endpoint is an http:// URL: the Steam ticket is sent without encryption. Use https:// in a build for players"));
+	}
 }
 
 // Public API -------------------------------------------------------------------

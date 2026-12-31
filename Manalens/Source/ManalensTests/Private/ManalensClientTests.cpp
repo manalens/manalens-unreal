@@ -1330,6 +1330,37 @@ bool FManalensEndpointTest::RunTest(const FString& Parameters)
 
 // ---------------------------------------------------------------------------
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensPlainHttpTest, "Manalens.Config.PlainHttpWarning", Flags)
+bool FManalensPlainHttpTest::RunTest(const FString& Parameters)
+{
+	// The exact counts also show that a server on this machine and https:// give no warning.
+	AddExpectedErrorPlain(TEXT("the Endpoint is an http:// URL"), EAutomationExpectedErrorFlags::Contains, 6);
+	AddExpectedErrorPlain(TEXT("the Api Endpoint is an http:// URL"), EAutomationExpectedErrorFlags::Contains, 1);
+	const auto Starts = [this](const TCHAR* Endpoint, const TCHAR* ApiEndpoint)
+	{
+		FHarness H;
+		FManalensConfig Config = H.Config();
+		Config.Endpoint = Endpoint;
+		Config.ApiEndpoint = ApiEndpoint;
+		TSharedRef<FManalensClient> Client = H.Make();
+		TestTrue(FString::Printf(TEXT("Init accepts %s"), Endpoint), Client->Init(Config));
+	};
+	for (const TCHAR* Endpoint : { TEXT("http://collect.example.com"), TEXT("http://192.168.1.20:3001/"), TEXT("http://localhost.example.com"), TEXT("http://127.0.0.1.example.com"), TEXT("http://127.0.0.1@example.com") })
+	{
+		Starts(Endpoint, TEXT(""));
+	}
+	for (const TCHAR* Endpoint : { TEXT("https://collect.example.com"), TEXT("http://localhost:3001"), TEXT("http://127.0.0.1:9/"), TEXT("http://[::1]:3001") })
+	{
+		Starts(Endpoint, TEXT(""));
+	}
+	Starts(TEXT("https://collect.example.com"), TEXT("http://api.example.com"));
+	FHarness H;
+	H.Start(H.Config())->SetEndpoint(TEXT("http://collect.example.com"));
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManalensErrorTest, "Manalens.Errors.RateLimits", Flags)
 bool FManalensErrorTest::RunTest(const FString& Parameters)
 {

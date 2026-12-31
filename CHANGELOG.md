@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The plugin logs a warning when **Endpoint** or **Api Endpoint** is an `http://` URL, because the data is then sent without encryption. The plugin still sends. A server on the same machine (`localhost`, `127.0.0.1`, `[::1]`) gives no warning.
+
 ## 0.17.0 (2026-12-25)
 
 - Mobile games are not supported. Manalens is for games on PC, Mac, Linux, consoles, and the web, so the code for Android and iOS is removed:
