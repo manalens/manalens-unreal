@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.1 (2027-01-01)
 
 - The plugin logs a warning when **Endpoint** or **Api Endpoint** is an `http://` URL, because the data is then sent without encryption. The plugin still sends. A server on the same machine (`localhost`, `127.0.0.1`, `[::1]`) gives no warning.
 
